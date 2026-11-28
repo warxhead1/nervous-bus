@@ -97,6 +97,7 @@ def env(tmp_path, monkeypatch):
     e = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FORGE_NETNS="off")
     e.pop("FORGE_MESH_GATE", None)
     e["FORGE_GPU_PROBE_CMD"] = "true"  # unit tests never open a real driver
+    e["FORGE_GPU_LOCK"] = str(tmp_path / "gpu.lock")  # never contend with a real render
     return e
 
 
@@ -433,3 +434,77 @@ def test_probe_timeout_kills_killable_child(probe_env, tmp_path):
             return
         time.sleep(0.1)
     pytest.fail("probe child still alive after timeout")
+
+
+def test_a_second_render_waits_for_the_gpu_lock(probe_env, tmp_path):
+    import fcntl
+    import time
+    held = open(probe_env["FORGE_GPU_LOCK"], "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    p = subprocess.Popen([str(CLI), *map(str, _blend_args(tmp_path))], env=probe_env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(1.5)
+        assert p.poll() is None, "blend ran while another render held the lock"
+        assert not Path(probe_env["calls"]).exists()
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        held.close()
+    _, err = p.communicate(timeout=30)
+    assert "waiting for another forge render" in err
+    assert Path(probe_env["calls"]).exists()
+
+
+def test_the_gpu_lock_is_free_after_a_render(probe_env, tmp_path):
+    import fcntl
+    _run(probe_env, _blend_args(tmp_path))
+    with open(probe_env["FORGE_GPU_LOCK"], "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if forge left it held
+
+
+def test_the_lock_wait_gives_up_after_its_timeout(probe_env, tmp_path):
+    import fcntl
+    probe_env["FORGE_GPU_LOCK_TIMEOUT"] = "0.5"
+    held = open(probe_env["FORGE_GPU_LOCK"], "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        r = _run(probe_env, _blend_args(tmp_path))
+    finally:
+        held.close()
+    assert r.returncode == 3
+    assert "held the GPU lock" in (r.stdout + r.stderr)
+    assert not Path(probe_env["calls"]).exists()
+
+
+def test_a_lock_path_that_is_a_directory_fails_cleanly(probe_env, tmp_path):
+    d = tmp_path / "lockdir"
+    d.mkdir()
+    probe_env["FORGE_GPU_LOCK"] = str(d)
+    r = _run(probe_env, _blend_args(tmp_path))
+    assert r.returncode == 2
+    assert "cannot open the forge GPU lock" in (r.stdout + r.stderr)
+    assert not Path(probe_env["calls"]).exists()
+
+
+def test_compare_also_waits_for_the_gpu_lock(probe_env, tmp_path):
+    import fcntl
+    import time
+    png = _png()
+    sheet = tmp_path / "sheet.png"
+    sheet.write_bytes(png)
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    (refs / "ref_01.png").write_bytes(png)
+    held = open(probe_env["FORGE_GPU_LOCK"], "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    p = subprocess.Popen([str(CLI), "compare", str(sheet), str(refs)], env=probe_env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(1.5)
+        assert p.poll() is None, "compare ran while another render held the lock"
+        assert not Path(probe_env["calls"]).exists()
+    finally:
+        held.close()
+    _, err = p.communicate(timeout=30)
+    assert "waiting for another forge render" in err
+    assert Path(probe_env["calls"]).exists()

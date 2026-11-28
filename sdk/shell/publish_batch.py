@@ -101,7 +101,10 @@ def channel_allowed(channel: str) -> bool:
     for d in (Path.cwd(), *Path.cwd().parents):
         toml = d / "nervous.toml"
         if toml.is_file():
-            import tomllib
+            try:
+                import tomllib
+            except ModuleNotFoundError:  # Python < 3.11: setup.py installs tomli
+                import tomli as tomllib
             try:
                 patterns = tomllib.loads(toml.read_text()).get("channels", [])
             except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
