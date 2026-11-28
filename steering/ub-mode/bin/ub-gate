@@ -191,9 +191,47 @@ def offline_argv(argv: list[str]) -> list[str]:
         "Set UB_GATE_NETWORK=allow to run with offline settings only.", 4)
 
 
+DEFAULT_MEMORY_MAX = "8G"
+
+
+def memory_cap() -> str | None:
+    """The memory ceiling for one gate run, or None for no ceiling.
+
+    A mutant can turn a bounded loop into an unbounded one, and its test binary
+    then grows until the host runs out of memory. Measured: four test binaries
+    at 8 to 15 GB RSS took a 62 GB host into global OOM and disk-writeback
+    stalls. UB_GATE_MEMORY_MAX sets the ceiling (systemd size syntax), and
+    "off" or "infinity" removes it.
+    """
+    cap = os.environ.get("UB_GATE_MEMORY_MAX", DEFAULT_MEMORY_MAX).strip()
+    return None if cap.lower() in ("", "off", "infinity") else cap
+
+
+def scope_works() -> bool:
+    if platform.system() != "Linux" or not shutil.which("systemd-run"):
+        return False
+    probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
+                           capture_output=True)
+    return probe.returncode == 0
+
+
+def capped_argv(argv: list[str]) -> list[str]:
+    """Run argv in a transient user scope whose memory is capped, so the kernel
+    kills a runaway test inside the scope instead of starving the host."""
+    cap = memory_cap()
+    if cap is None:
+        return argv
+    if not scope_works():
+        print(f"ub-gate: no systemd user scope here; running without the {cap} memory cap",
+              file=sys.stderr)
+        return argv
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+            "-p", f"MemoryMax={cap}", "-p", "MemorySwapMax=0", "--", *argv]
+
+
 def run_offline(argv: list[str]) -> int:
     env = dict(os.environ, **OFFLINE_ENV)
-    return subprocess.run(offline_argv(argv), env=env).returncode
+    return subprocess.run(capped_argv(offline_argv(argv)), env=env).returncode
 
 
 def need_install():
@@ -298,7 +336,8 @@ def cmd_summary(_args) -> int:
 
 def cmd_doctor(_args) -> int:
     state = {"home": str(home()), "pin": pin_id(), "installed": ready_marker().is_file(),
-             "platform": platform_key(), "sandbox": sandbox_works(), "tools": PINS["tools"],
+             "platform": platform_key(), "sandbox": sandbox_works(),
+             "memory_cap": memory_cap() if scope_works() else None, "tools": PINS["tools"],
              "grammar_package": PINS["grammars"]["package_version"]}
     print(json.dumps(state, indent=1))
     return 0

@@ -201,3 +201,48 @@ def test_a_parser_bundle_that_differs_from_the_pin_is_refused(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         mod.verify_grammars()
     assert stop.value.code == 5
+
+
+def test_memory_cap_defaults_to_8g_and_can_be_turned_off(monkeypatch):
+    g = load_gate()
+    monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
+    assert g.memory_cap() == "8G"
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "2G")
+    assert g.memory_cap() == "2G"
+    for off in ("off", "OFF", "infinity", ""):
+        monkeypatch.setenv("UB_GATE_MEMORY_MAX", off)
+        assert g.memory_cap() is None
+
+
+def test_capped_argv_wraps_in_a_scope_with_the_cap(monkeypatch):
+    g = load_gate()
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "3G")
+    monkeypatch.setattr(g, "scope_works", lambda: True)
+    argv = g.capped_argv(["cargo", "test"])
+    assert argv[:2] == ["systemd-run", "--user"]
+    assert "MemoryMax=3G" in argv and "MemorySwapMax=0" in argv
+    assert argv[-3:] == ["--", "cargo", "test"]
+
+
+def test_capped_argv_runs_bare_without_a_scope_or_with_the_cap_off(monkeypatch, capsys):
+    g = load_gate()
+    monkeypatch.setattr(g, "scope_works", lambda: False)
+    monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
+    assert g.capped_argv(["x"]) == ["x"]
+    assert "without the 8G memory cap" in capsys.readouterr().err
+    monkeypatch.setattr(g, "scope_works", lambda: True)
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "off")
+    assert g.capped_argv(["x"]) == ["x"]
+
+
+@pytest.mark.skipif(not (platform.system() == "Linux" and load_gate().scope_works()),
+                    reason="needs a systemd user scope")
+def test_a_runaway_inside_the_cap_is_killed_and_the_caller_survives(monkeypatch):
+    g = load_gate()
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "64M")
+    hog = [sys.executable, "-c", "b=[]\nwhile True: b.append(bytearray(16<<20))"]
+    r = subprocess.run(g.capped_argv(hog), capture_output=True, timeout=60)
+    assert r.returncode == -9  # SIGKILL from the scope's OOM killer, not a Python error
+    ok = subprocess.run(g.capped_argv([sys.executable, "-c", "print(len(bytearray(8<<20)))"]),
+                        capture_output=True, text=True, timeout=60)
+    assert ok.returncode == 0 and ok.stdout.strip() == str(8 << 20)
