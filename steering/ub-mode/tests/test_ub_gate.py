@@ -217,20 +217,39 @@ def test_memory_cap_defaults_to_8g_and_can_be_turned_off(monkeypatch):
 def test_capped_argv_wraps_in_a_scope_with_the_cap(monkeypatch):
     g = load_gate()
     monkeypatch.setenv("UB_GATE_MEMORY_MAX", "3G")
-    monkeypatch.setattr(g, "scope_works", lambda: True)
+    monkeypatch.setattr(g, "scope_works", lambda cap: cap == "3G")
     argv = g.capped_argv(["cargo", "test"])
     assert argv[:2] == ["systemd-run", "--user"]
-    assert "MemoryMax=3G" in argv and "MemorySwapMax=0" in argv
+    assert "MemoryMax=3G" in argv and "MemorySwapMax=0" in argv and "OOMPolicy=continue" in argv
     assert argv[-3:] == ["--", "cargo", "test"]
+
+
+def test_run_offline_goes_through_the_capped_scope(monkeypatch):
+    g = load_gate()
+    monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
+    monkeypatch.setattr(g, "scope_works", lambda cap: True)
+    monkeypatch.setattr(g, "offline_argv", lambda argv: ["unshare", *argv])
+    seen = {}
+
+    class Done:
+        returncode = 0
+
+    def fake_run(argv, env=None, **kw):
+        seen["argv"], seen["env"] = argv, env
+        return Done()
+    monkeypatch.setattr(g.subprocess, "run", fake_run)
+    assert g.run_offline(["mutator", "x.py"]) == 0
+    assert seen["argv"][:2] == ["systemd-run", "--user"] and "MemoryMax=8G" in seen["argv"]
+    assert seen["argv"][-3:] == ["unshare", "mutator", "x.py"]
 
 
 def test_capped_argv_runs_bare_without_a_scope_or_with_the_cap_off(monkeypatch, capsys):
     g = load_gate()
-    monkeypatch.setattr(g, "scope_works", lambda: False)
+    monkeypatch.setattr(g, "scope_works", lambda cap: False)
     monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
     assert g.capped_argv(["x"]) == ["x"]
-    assert "without the 8G memory cap" in capsys.readouterr().err
-    monkeypatch.setattr(g, "scope_works", lambda: True)
+    assert "MemoryMax=8G" in capsys.readouterr().err
+    monkeypatch.setattr(g, "scope_works", lambda cap: True)
     monkeypatch.setenv("UB_GATE_MEMORY_MAX", "off")
     assert g.capped_argv(["x"]) == ["x"]
 
@@ -246,3 +265,26 @@ def test_a_runaway_inside_the_cap_is_killed_and_the_caller_survives(monkeypatch)
     ok = subprocess.run(g.capped_argv([sys.executable, "-c", "print(len(bytearray(8<<20)))"]),
                         capture_output=True, text=True, timeout=60)
     assert ok.returncode == 0 and ok.stdout.strip() == str(8 << 20)
+
+
+@pytest.mark.skipif(not (platform.system() == "Linux" and load_gate().scope_works()),
+                    reason="needs a systemd user scope")
+def test_a_killed_child_leaves_its_parent_running_in_the_scope(monkeypatch):
+    """The mutator's shape: a parent runs a test child that blows the cap. The
+    parent must survive and see the kill, so it can count the mutant."""
+    g = load_gate()
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "96M")
+    parent = [sys.executable, "-c",
+              "import subprocess,sys\n"
+              "r=subprocess.run([sys.executable,'-c','b=[]\\nwhile True: b.append(bytearray(16<<20))'])\n"
+              "print('child', r.returncode)"]
+    r = subprocess.run(g.capped_argv(parent), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "child -9"
+
+
+def test_an_unparseable_cap_is_not_reported_as_active():
+    g = load_gate()
+    if not (platform.system() == "Linux" and shutil.which("systemd-run")):
+        pytest.skip("needs systemd-run")
+    assert g.scope_works("8GB") is False

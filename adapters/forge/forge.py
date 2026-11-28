@@ -214,20 +214,38 @@ def gpu_lock():
 
     Six forge renders that started in the same second wedged the NVIDIA driver
     while the host was short of memory (2026-11-28), so blender runs one at a
-    time. A second caller waits for the first. The lock is an flock, so a
-    crashed holder releases it. FORGE_GPU_LOCK names the lock file.
+    time. A second caller waits for the first, up to FORGE_GPU_LOCK_TIMEOUT
+    seconds (default 3600). The lock is an flock, so a crashed holder releases
+    it. FORGE_GPU_LOCK names the lock file.
     """
     import fcntl
     path = Path(os.environ.get("FORGE_GPU_LOCK")
                 or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "forge" / "gpu.lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(path, "a")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("forge: waiting for another forge render to finish", file=sys.stderr, flush=True)
-        fcntl.flock(f, fcntl.LOCK_EX)
-    return f
+        timeout = float(os.environ.get("FORGE_GPU_LOCK_TIMEOUT", "3600"))
+    except ValueError:
+        timeout = 3600.0
+    if not math.isfinite(timeout) or timeout < 0:
+        timeout = 3600.0
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(path, "a")
+    except OSError as e:
+        raise Fail(f"cannot open the forge GPU lock {path}: {e}", EXIT_USAGE)
+    deadline = time.monotonic() + timeout
+    said = False
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                f.close()
+                raise Fail(f"another forge render held the GPU lock for over {timeout:g}s", EXIT_UNREACHABLE)
+            if not said:
+                print("forge: waiting for another forge render to finish", file=sys.stderr, flush=True)
+                said = True
+            time.sleep(0.2)
 
 
 def blender_cmd(script: Path, args: list[str]) -> list[str]:

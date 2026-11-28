@@ -18,6 +18,10 @@ Every analysis runs with no network: a private network namespace (Linux
 settings for pip, npm, cargo, and Go. Where the namespace is unavailable the
 run stops; UB_GATE_NETWORK=allow runs it with the offline settings alone.
 
+Every gate also runs in a systemd user scope capped at 8G with no swap, so a
+mutant that loops and allocates is killed in its scope and counts as detected.
+UB_GATE_MEMORY_MAX sets the cap (systemd size syntax such as 4G); "off" removes it.
+
 Home: $UB_GATE_HOME, else $XDG_DATA_HOME/ub-gate, else ~/.local/share/ub-gate.
 """
 
@@ -207,26 +211,36 @@ def memory_cap() -> str | None:
     return None if cap.lower() in ("", "off", "infinity") else cap
 
 
-def scope_works() -> bool:
+SCOPE_PROPS = ("-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue")
+
+
+def scope_works(cap: str = DEFAULT_MEMORY_MAX) -> bool:
+    """True when a capped user scope starts here. Probing with the real cap also
+    rejects a value systemd cannot parse, such as "8GB"."""
     if platform.system() != "Linux" or not shutil.which("systemd-run"):
         return False
-    probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
-                           capture_output=True)
+    probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                            "-p", f"MemoryMax={cap}", *SCOPE_PROPS, "true"], capture_output=True)
     return probe.returncode == 0
 
 
 def capped_argv(argv: list[str]) -> list[str]:
     """Run argv in a transient user scope whose memory is capped, so the kernel
-    kills a runaway test inside the scope instead of starving the host."""
+    kills a runaway test inside the scope instead of starving the host.
+
+    OOMPolicy=continue keeps the rest of the scope alive when one process is
+    killed: the mutator then records that mutant as detected and goes on.
+    The default policy stops the whole scope, mutator included.
+    """
     cap = memory_cap()
     if cap is None:
         return argv
-    if not scope_works():
-        print(f"ub-gate: no systemd user scope here; running without the {cap} memory cap",
-              file=sys.stderr)
+    if not scope_works(cap):
+        print(f"ub-gate: cannot start a systemd user scope with MemoryMax={cap}; "
+              "running without the memory cap", file=sys.stderr)
         return argv
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-            "-p", f"MemoryMax={cap}", "-p", "MemorySwapMax=0", "--", *argv]
+            "-p", f"MemoryMax={cap}", *SCOPE_PROPS, "--", *argv]
 
 
 def run_offline(argv: list[str]) -> int:
@@ -337,7 +351,7 @@ def cmd_summary(_args) -> int:
 def cmd_doctor(_args) -> int:
     state = {"home": str(home()), "pin": pin_id(), "installed": ready_marker().is_file(),
              "platform": platform_key(), "sandbox": sandbox_works(),
-             "memory_cap": memory_cap() if scope_works() else None, "tools": PINS["tools"],
+             "memory_cap": memory_cap() if memory_cap() and scope_works(memory_cap()) else None, "tools": PINS["tools"],
              "grammar_package": PINS["grammars"]["package_version"]}
     print(json.dumps(state, indent=1))
     return 0
