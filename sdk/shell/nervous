@@ -411,7 +411,7 @@ channel = sys.argv[2]
 try:
     import tomllib
 except ImportError:
-    import toml as tomllib
+    import tomli as tomllib
 
 with open(toml_path, "rb") as f:
     cfg = tomllib.load(f)

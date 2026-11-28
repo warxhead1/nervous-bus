@@ -283,8 +283,26 @@ def test_a_killed_child_leaves_its_parent_running_in_the_scope(monkeypatch):
     assert r.stdout.strip() == "child -9"
 
 
+@pytest.mark.skipif(not (platform.system() == "Linux" and load_gate().scope_works()),
+                    reason="needs a systemd user scope")
 def test_an_unparseable_cap_is_not_reported_as_active():
     g = load_gate()
-    if not (platform.system() == "Linux" and shutil.which("systemd-run")):
-        pytest.skip("needs systemd-run")
+    assert g.scope_works("8G") is True
     assert g.scope_works("8GB") is False
+
+
+def test_an_unparseable_cap_stops_the_run_instead_of_running_uncapped(monkeypatch):
+    g = load_gate()
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "4GB")
+    monkeypatch.setattr(g, "scope_works", lambda cap="8G": cap == "8G")
+    with pytest.raises(SystemExit) as e:
+        g.capped_argv(["true"])
+    assert e.value.code == 2
+
+
+def test_no_scope_at_all_still_runs_uncapped(monkeypatch, capsys):
+    g = load_gate()
+    monkeypatch.setenv("UB_GATE_MEMORY_MAX", "4GB")
+    monkeypatch.setattr(g, "scope_works", lambda cap="8G": False)
+    assert g.capped_argv(["true"]) == ["true"]
+    assert "without the memory cap" in capsys.readouterr().err

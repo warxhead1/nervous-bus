@@ -236,6 +236,8 @@ def capped_argv(argv: list[str]) -> list[str]:
     if cap is None:
         return argv
     if not scope_works(cap):
+        if cap != DEFAULT_MEMORY_MAX and scope_works(DEFAULT_MEMORY_MAX):
+            die(f"UB_GATE_MEMORY_MAX={cap} is not a value systemd accepts (use 8G, 512M, or off)", 2)
         print(f"ub-gate: cannot start a systemd user scope with MemoryMax={cap}; "
               "running without the memory cap", file=sys.stderr)
         return argv
