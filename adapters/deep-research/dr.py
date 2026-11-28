@@ -283,6 +283,7 @@ class OrcaBrowser:
 
     def __init__(self, runner, page=None, profile=""):
         self.runner, self.page, self.profile = runner, page, profile
+        self.last_snapshot = ""
 
     def _json(self, args):
         out = json.loads(self.runner(list(args) + ["--json"]) or "{}")
@@ -310,7 +311,14 @@ class OrcaBrowser:
         self._json(["goto", "--url", url] + self._p())
 
     def snapshot(self):
-        return self.runner(["snapshot"] + self._p())
+        self.last_snapshot = self.runner(["snapshot"] + self._p())
+        return self.last_snapshot
+
+    def screenshot(self):
+        """Path of a viewport screenshot of this tab, or None when Orca cannot take one."""
+        res = self._json(["screenshot"] + self._p())
+        path = res.get("path") or res.get("file") or res.get("filePath") if isinstance(res, dict) else res
+        return path if isinstance(path, str) and path else None
 
     def click(self, ref):
         self._json(["click", "--element", ref] + self._p())
@@ -374,9 +382,12 @@ class GeminiWebEngine(Engine):
     name = "gemini-web"
     agent = "gemini-web-deep-research"
 
-    def __init__(self, cfg, runner=None, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, cfg, runner=None, sleep=time.sleep, clock=time.monotonic, runs_dir=None):
         self.cfg = cfg
         self.sleep, self.clock = sleep, clock
+        self.runs_dir = Path(runs_dir) if runs_dir else None
+        self.failure_bundles = []
+        self._step, self._sent, self._filled = "", False, False
         self.runner = runner or orca_runner(cfg.get("orca_bin", "orca"))
         self.browser = OrcaBrowser(self.runner, profile=cfg.get("browser_profile", ""))
         self.step_timeout = float(cfg.get("step_timeout", 120.0))
@@ -391,13 +402,16 @@ class GeminiWebEngine(Engine):
             return s if find_ref(s, key) else None
         return wait_for(probe, self.step_timeout, self.sleep, self.clock, what=what)
 
-    def _click_until(self, snap, key, done, attempts=3, landed=None):
+    def _click_until(self, snap, key, done, attempts=3, landed=None, prepare=None, already=None):
         """Click UI[key] until done(snapshot) holds. Orca's pointer click is sometimes ignored by a
         fresh Gemini tab (observed 2026-11-27), so attempt 1 is the pointer click and the rest are
         DOM clicks by label. A click that landed is never repeated: done() is polled for a few
         seconds first. `landed(snapshot)` is checked before every retry: when it holds the click went
         through (even if done() has not caught up) and nothing is clicked again, so a send cannot
-        fire twice. Returns the snapshot that satisfied done(), or None."""
+        fire twice. `prepare(snapshot)` runs before a retry and returns a fresh snapshot (a menu item
+        whose menu closed needs the menu reopened first). `already(snapshot)` true means the target is
+        already in the wanted state, so a retry only waits (clicking a toggle would undo it).
+        Returns the snapshot that satisfied done(), or None."""
         for i in range(attempts):
             if i == 0:
                 self.browser.click(find_ref(snap, key))
@@ -405,7 +419,10 @@ class GeminiWebEngine(Engine):
                 snap = self.browser.snapshot()
                 if done(snap) or (landed and landed(snap)):
                     return snap
-                self.browser.click_by_name([p for _, p in _spec(key)])
+                if prepare:
+                    snap = prepare(snap)
+                if not (already and already(snap)) and find_ref(snap, key):
+                    self.browser.click_by_name([p for _, p in _spec(key)])
             end = self.clock() + min(self.step_timeout, 8.0)
             while True:
                 snap = self.browser.snapshot()
@@ -441,15 +458,94 @@ class GeminiWebEngine(Engine):
         return ident
 
     def start(self, question):
+        """Set up and submit. Failures before the send click leave nothing in flight, so the whole
+        setup is retried once in a fresh tab; a failure from the send click on is never retried
+        (a second submit would start a second research run). Every failure leaves a bundle first."""
+        for attempt in range(2):
+            self._step, self._sent, self._filled = "open", False, False
+            try:
+                return self._start(question)
+            except BaseException as e:
+                bundle = self._write_failure_bundle(e, question)
+                if bundle:
+                    self.failure_bundles.append(str(bundle))
+                    if isinstance(e, DrError):
+                        e.bundles = list(self.failure_bundles)
+                self.browser.close()
+                retry = (attempt == 0 and not self._sent and isinstance(e, DrError) and e.code == EXIT_API)
+                if not retry:
+                    raise
+
+    def _write_failure_bundle(self, err, question):
+        """Evidence for a failed start: last snapshot, URL, screenshot, step, time. The question is
+        redacted from the snapshot and no screenshot is taken once it is typed into the composer."""
+        b = self.browser
+        if self.runs_dir is None or not b.page:
+            return None
+        ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        d = self.runs_dir / f"failed-{ts}"
+        n = 1
+        while d.exists():
+            n += 1
+            d = self.runs_dir / f"failed-{ts}-{n}"
+        info = {"step": self._step, "at": now_iso(), "error": str(err), "code": getattr(err, "code", None),
+                "attempt": len(self.failure_bundles) + 1}
         try:
-            return self._start(question)
-        except BaseException:
-            self.browser.close()
-            raise
+            d.mkdir(parents=True)
+            text = b.last_snapshot or ""
+            if question:
+                text = text.replace(question, "[question redacted]")
+            text = "\n".join(re.sub(r"(\]:).*$", r"\1 [prompt text redacted]", l)
+                             if re.match(r'\s*- textbox "', l) else l for l in text.splitlines())
+            (d / "snapshot.txt").write_text(text)
+            try:
+                info["url"] = b.url()
+            except Exception as e:
+                info["url"] = None
+                info["url_error"] = str(e)
+            if self._filled:
+                info["screenshot"] = "skipped: the question is typed into the page"
+            else:
+                try:
+                    shot = b.screenshot()
+                    if shot and Path(shot).is_file():
+                        dest = d / ("screenshot" + (Path(shot).suffix or ".png"))
+                        shutil.copyfile(shot, dest)
+                        info["screenshot"] = dest.name
+                    else:
+                        info["screenshot"] = "unavailable"
+                except Exception as e:
+                    info["screenshot"] = f"unavailable: {e}"
+            (d / "failure.json").write_text(json.dumps(info, indent=2) + "\n")
+        except OSError:
+            return None
+        return d
+
+    def _select_mode(self, snap):
+        """Select the research mode from the open tools menu. The menu can close on a click without the
+        mode toggling, so a retry reopens it first, and a checked item is never clicked again."""
+        def reopen(s):
+            if find_ref(s, "deep_research"):
+                return s
+            if find_ref(s, "deep_research_on"):
+                return s
+            # the menu may still be animating in; look again before treating it as closed
+            end = self.clock() + 2.0
+            while self.clock() < end:
+                self.sleep(0.5)
+                s = self.browser.snapshot()
+                if find_ref(s, "deep_research") or find_ref(s, "deep_research_on"):
+                    return s
+            if find_ref(s, "tools"):
+                return self._open_tools_menu(s)
+            return s
+        return self._click_until(snap, "deep_research", lambda s: find_ref(s, "deep_research_on"),
+                                 prepare=reopen, already=lambda s: is_checked(s, "deep_research"))
 
     def _start(self, question):
         b = self.browser
         b.open(GEMINI_URL)
+        self._step = "prompt box"
         snap = self._until("prompt", "the prompt box")
         if find_ref(snap, "signed_out"):
             raise DrError("Orca's browser is not signed in to Google: sign in at gemini.google.com "
@@ -457,17 +553,26 @@ class GeminiWebEngine(Engine):
         if find_ref(snap, "deep_research_on"):
             pass  # Gemini kept the research mode selected from an earlier chat; toggling it would switch it off.
         else:
+            self._step = "tools menu"
             snap = self._open_tools_menu(snap)
+            self._step = "mode select"
             if is_checked(snap, "deep_research"):
                 # Already selected (its chip has not rendered yet): clicking would switch it off.
                 snap = (self._click_until(snap, "tools", lambda s: not find_ref(s, "deep_research")) or snap)
             else:
-                snap = (self._click_until(snap, "deep_research", lambda s: find_ref(s, "deep_research_on"))
+                snap = (self._select_mode(snap)
                         or self._until("deep_research_on", "the research-mode chip (mode not selected)"))
+        self._step = "fill"
         b.fill(find_ref(snap, "prompt"), question)
+        self._filled = True
+        self._step = "send button"
         snap = self._until("send", "the send button")
+        self._step = "send"
+        self._sent = True
         cid = self._send(snap)
+        self._step = "research plan"
         snap = self._until("start_research", "the research plan")
+        self._step = "plan start"
         if not self._click_until(snap, "start_research",
                                  lambda s: not find_ref(s, "start_research") or find_ref(s, "running")):
             raise DrError("timed out waiting for research to start (the click did not take)", EXIT_API)
@@ -1125,7 +1230,7 @@ def main(argv=None, runner=None, lint=outbound_terms):
             hits = lint(q.strip())
             if hits:
                 raise DrError(f"question contains crucible registry terms: {', '.join(map(str, hits))}", EXIT_FAIL)
-            run = execute_run(GeminiWebEngine(cfg, runner=runner), q.strip(), cfg, runs_dir, args.delete_remote, log=log, attach=args.attach)
+            run = execute_run(GeminiWebEngine(cfg, runner=runner, runs_dir=runs_dir), q.strip(), cfg, runs_dir, args.delete_remote, log=log, attach=args.attach)
             print(json.dumps({k: run[k] for k in ("run_id", "status", "usage", "cost_estimate", "raw_path")}))
             return EXIT_OK if run["status"] == "completed" else EXIT_FAIL
         if args.cmd == "audit":
@@ -1158,6 +1263,10 @@ def main(argv=None, runner=None, lint=outbound_terms):
             return EXIT_OK
     except DrError as e:
         print(f"dr: {e}", file=sys.stderr)
+        bundles = getattr(e, "bundles", None)
+        if bundles:
+            print(json.dumps({"error": str(e), "code": e.code, "failure_bundle": bundles[-1],
+                              "failure_bundles": bundles}), file=sys.stderr)
         return e.code
     return EXIT_USAGE
 

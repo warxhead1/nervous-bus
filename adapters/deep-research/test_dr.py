@@ -83,6 +83,10 @@ class FakeOrca:
         assert "--page" in args and args[args.index("--page") + 1] == PAGE, args
         if cmd == "snapshot":
             return self._snapshot()
+        if cmd == "screenshot":
+            if getattr(self, "shot", None):
+                return json.dumps({"ok": True, "result": {"path": str(self.shot)}})
+            return json.dumps({"ok": False, "error": "no screenshot"})
         if cmd == "click":
             self._click(args[args.index("--element") + 1])
             return json.dumps({"ok": True, "result": {}})
@@ -1161,3 +1165,170 @@ def test_fetch_page_rejects_a_pdf_over_its_cap(monkeypatch):
     _patch_http(monkeypatch, b"%PDF-1.4\n" + b"0" * 500, content_type="application/pdf")
     with pytest.raises(dr.DrError, match="PDF larger"):
         dr.fetch_page("https://example.org/huge.pdf")
+
+
+# ------------------------------------------------------------ start hardening (#286)
+
+Q = "What is AAIF? (secret-question-text)"
+
+
+def make_engine(tmp_path, runner):
+    clk = Clock()
+    return dr.GeminiWebEngine(CFG, runner=runner, sleep=clk.sleep, clock=clk.now, runs_dir=tmp_path), clk
+
+
+class MenuEatsClick(FakeOrca):
+    """The first click on the Deep research item closes the menu without selecting it."""
+    eaten = 0
+
+    def _click(self, ref):
+        if self.phase == "tools_menu" and ref == "@e31" and self.eaten < self.eats:
+            self.eaten += 1
+            self.phase = "composer"
+            return
+        super()._click(ref)
+
+
+class NeverSelects(FakeOrca):
+    """Every click on the Deep research item is ignored, so the chip never appears."""
+
+    ignoring = True
+
+    def _click(self, ref):
+        if self.ignoring and self.phase == "tools_menu" and ref == "@e31":
+            return
+        super()._click(ref)
+
+
+def test_pre_submit_timeout_leaves_a_failure_bundle(tmp_path):
+    fake = NeverSelects()
+    shot = tmp_path / "shot-src.png"
+    shot.write_bytes(b"png")
+    fake.shot = shot
+    runs = tmp_path / "runs"
+    eng, _ = make_engine(runs, fake)
+    with pytest.raises(dr.DrError, match="research-mode chip") as e:
+        eng.start(Q)
+    d = Path(e.value.bundles[-1])
+    assert d.parent == runs and d.name.startswith("failed-")
+    info = json.loads((d / "failure.json").read_text())
+    assert info["step"] == "mode select" and info["url"].startswith("https://gemini.google.com")
+    assert "at" in info and "research-mode chip" in info["error"]
+    assert "Deep research" in (d / "snapshot.txt").read_text()
+    assert (d / "screenshot.png").read_bytes() == b"png"
+    assert fake.tabs_open == 0
+    assert not any(Q in f.read_text() for f in d.iterdir() if f.suffix != ".png")
+
+
+def test_bundle_never_holds_the_question_or_a_screenshot_after_fill(tmp_path):
+    class DiesAfterFill(FakeOrca):
+        def _snapshot(self):
+            s = super()._snapshot()
+            return s.replace("[ref=e", f"[ref=e", 1) + f'\n- textbox "Enter a prompt for Gemini" [ref=e999]: {Q}\n' \
+                if self.phase == "ready" else s
+
+        def __call__(self, args):
+            if args[0] == "click" and self.phase == "ready":
+                raise dr.DrError("orca click failed: boom", dr.EXIT_API)
+            return super().__call__(args)
+    fake = DiesAfterFill()
+    fake.shot = tmp_path / "x.png"
+    fake.shot.write_bytes(b"png")
+    eng, _ = make_engine(tmp_path / "runs", fake)
+    with pytest.raises(dr.DrError):
+        eng.start(Q)
+    d = Path(eng.failure_bundles[0])
+    assert all(Q not in f.read_text() for f in d.iterdir())
+    assert not (d / "screenshot.png").exists() and "skipped" in json.loads((d / "failure.json").read_text())["screenshot"]
+
+
+def test_main_prints_the_bundle_path_in_the_error_json(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(dr.time, "sleep", lambda s: None)
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("step_timeout = 0.0\n")
+    rc = dr.main(["--config", str(cfg), "--runs-dir", str(tmp_path), "run", Q], runner=NeverSelects(), lint=lambda q: [])
+    err = capsys.readouterr().err.strip().splitlines()
+    out = json.loads(err[-1])
+    assert rc == dr.EXIT_API and Path(out["failure_bundle"]).is_dir() and "research-mode chip" in out["error"]
+    assert Path(out["failure_bundle"]).parent == tmp_path
+
+
+def test_closed_menu_is_reopened_before_the_retry_click(tmp_path):
+    fake = MenuEatsClick()
+    fake.eats = 1
+    eng, _ = make_engine(tmp_path, fake)
+    assert eng.start(Q) == "abc123def"
+    assert fake.filled == Q and fake.tabs_open == 1
+    tools = [c[2] for c in fake.calls if c[0] == "click"].count("@e13")
+    assert tools == 2  # opened, then reopened after the menu closed; same tab, no setup retry
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1
+
+
+def test_reopened_menu_with_item_already_checked_is_not_clicked_again(tmp_path):
+    class Toggled(MenuEatsClick):
+        def _snapshot(self):
+            s = super()._snapshot()
+            return s.replace('"Deep research" [checked=false', '"Deep research" [checked=true') \
+                if self.phase == "tools_menu" and self.eaten else s
+    fake = Toggled()
+    fake.eats = 1
+    eng, clk = make_engine(tmp_path, fake)
+    eng.start(Q)
+    assert [c[2] for c in fake.calls if c[0] == "click"].count("@e31") == 1  # never toggled back off
+    assert not any("Deep research" in p for c in getattr(fake, "dom_clicks", []) for p in c)
+
+
+def test_whole_setup_is_retried_once_in_a_fresh_tab(tmp_path):
+    class FirstTabIsDead(NeverSelects):
+        def __call__(self, args):
+            if args[:2] == ["tab", "create"] and self.tabs_open + 1 >= 1 and getattr(self, "made", 0) >= 1:
+                self.ignoring = False
+            if args[:2] == ["tab", "create"]:
+                self.made = getattr(self, "made", 0) + 1
+            return super().__call__(args)
+    fake = FirstTabIsDead()
+    runs = tmp_path / "runs"
+    eng, _ = make_engine(runs, fake)
+    assert eng.start(Q) == "abc123def"
+    assert fake.tabs_open == 1 and fake.filled == Q
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 2
+    assert len([c for c in fake.calls if c[0] == "fill"]) == 1
+    assert len(list(runs.glob("failed-*"))) == 1  # the first attempt still left its evidence
+
+
+def test_setup_gives_up_after_one_retry(tmp_path):
+    fake = NeverSelects()
+    eng, _ = make_engine(tmp_path, fake)
+    with pytest.raises(dr.DrError):
+        eng.start(Q)
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 2
+    assert len(eng.failure_bundles) == 2
+
+
+def test_failure_after_the_send_click_is_never_retried(tmp_path):
+    class Dead(FakeOrca):
+        def _click(self, ref):
+            if ref != "@e179":
+                super()._click(ref)
+
+        def __call__(self, args):
+            if args[0] == "eval" and "getAttribute('aria-label')" in args[args.index("--expression") + 1] \
+                    and "Start research" in args[args.index("--expression") + 1]:
+                return json.dumps({"ok": True, "result": {"result": True}})
+            return super().__call__(args)
+    fake = Dead()
+    eng, _ = make_engine(tmp_path, fake)
+    with pytest.raises(dr.DrError, match="research to start"):
+        eng.start(Q)
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1
+    assert [c[2] for c in fake.calls if c[0] == "click"].count("@e36") == 1  # one send
+    assert json.loads((Path(eng.failure_bundles[0]) / "failure.json").read_text())["step"] == "plan start"
+
+
+def test_login_and_dark_tab_failures_are_not_retried(tmp_path):
+    fake = FakeOrca(first_snap=(FIX / "signed_out_tools_menu.txt").read_text())
+    eng, _ = make_engine(tmp_path, fake)
+    with pytest.raises(dr.DrError) as e:
+        eng.start(Q)
+    assert e.value.code == dr.EXIT_LOGIN
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1

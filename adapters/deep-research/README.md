@@ -21,6 +21,10 @@ Each run lives in `--runs-dir` (default `$XDG_STATE_HOME/deep-research/runs/<run
 
 `cost_estimate` is null for gemini-web runs (no metered usage). Legacy `gemini-interactions` runs keep their recorded usage.
 
+## Failed starts
+
+A start that fails before the send click writes `<runs>/failed-<timestamp>/` (last snapshot, URL, screenshot, step name, time) and prints its path as `failure_bundle` in a JSON line on stderr. The setup is retried once in a fresh tab; a failure after the send click is never retried. The snapshot has the question redacted and no screenshot is taken once the question is typed.
+
 ## Config
 
 `$XDG_CONFIG_HOME/deep-research/config.toml` or `--config`. Keys: `engine` (`gemini-web`), `orca_bin`, `step_timeout` (seconds to wait for each UI step), `poll_initial`, `poll_max`, `timeout` (seconds, then the tab is closed and the run marked timeout), `judge_cmd` (default `claude -p --model haiku --output-format json`, prompt on stdin), `judge_timeout`, `fetch_timeout`, `fetch_max_bytes`, `kb_bin`.
