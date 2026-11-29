@@ -51,12 +51,19 @@ class FakeOrca:
     FLOW = {  # (phase, clicked name regex) -> next phase
         ("composer", r"^Upload & tools"): "tools_menu",
         ("tools_menu", r"^Deep research"): "composer_dr",
+        ("composer_sticky", r"^Open mode picker"): "mode_menu",
+        ("tools_menu_collapsed", r"^More tools"): "tools_menu_more",
+        ("tools_menu_more", r"^Deep research"): "composer_dr",
+        ("mode_menu", r"^Auto\b"): "composer_auto",
+        ("composer_auto", r"^Upload & tools"): "tools_menu",
         ("ready", r"^Send message"): "plan",
         ("plan", r"^Start research"): "running",
         ("done_collapsed", r"^$"): "done",  # the unnamed report card
     }
     # Real signed-in captures (scrubbed); "failed" is the only synthetic one (no real failure was observed).
-    SNAP = {"composer": "composer", "tools_menu": "tools_menu",
+    SNAP = {"tools_menu_collapsed": "tools_menu_collapsed", "tools_menu_more": "tools_menu_more",
+            "composer_sticky": "composer_sticky", "mode_menu": "mode_menu", "composer_auto": "composer_auto",
+            "composer": "composer", "tools_menu": "tools_menu",
             "composer_dr": "composer_dr", "ready": "ready_to_send",
             "plan": "plan", "done": "done", "failed": "synthetic_failed",
             "running": "running", "done_collapsed": "done_collapsed"}
@@ -198,6 +205,72 @@ def test_start_follows_the_ui_order(tmp_path):
     clicks = [c for c in fake.calls if c[0] == "click"]
     assert [c[2] for c in clicks] == ["@e13", "@e31", "@e36", "@e179"]  # tools, deep research, send, start
     assert fake.calls[0][:3] == ["tab", "create", "--url"] and fake.calls[0][3].startswith("https://gemini.google.com")
+
+
+def test_sticky_model_is_switched_to_auto_before_deep_research(tmp_path):
+    """2026-11-29: Deep research on the picker's sticky deeper-analysis model never produced a plan, so dr picks Auto first."""
+    fake = FakeOrca(first="composer_sticky")
+    run_it(tmp_path, runner=fake)
+    clicked = []
+    for c in fake.calls:
+        if c[0] == "click":
+            clicked.append(c[2])
+    assert clicked[:4] == ["@e74", "@e81", "@e71", "@e31"]  # picker, Auto, tools, deep research
+    assert fake.phase in ("done", "running", "plan")
+
+
+def test_auto_model_already_selected_is_not_touched():
+    snap_auto = (FIX / "composer_auto.txt").read_text()
+    assert dr.find_ref(snap_auto, "mode_picker")
+    assert dr.find_ref((FIX / "mode_menu.txt").read_text(), "mode_auto")
+
+
+def test_error_reply_instead_of_plan_exits_with_the_distinct_code(tmp_path):
+    """2026-11-29: Gemini answered 'Sorry, something went wrong' to the send; dr waited out the step timeout."""
+    class ErrorReply(FakeOrca):
+        def _snapshot(self):
+            if self.phase == "plan":
+                return snap("plan_error")
+            return super()._snapshot()
+    clk = Clock()
+    fake = ErrorReply()
+    eng = dr.GeminiWebEngine(CFG, runner=fake, sleep=clk.sleep, clock=clk.now)
+    with pytest.raises(dr.DrError) as e:
+        eng.start("What is AAIF?")
+    assert e.value.code == dr.EXIT_NOPLAN == 6
+    assert "something went wrong" in str(e.value).lower() and "research plan" in str(e.value)
+    assert clk.t < 30  # no step-timeout wait
+    assert sum(1 for c in fake.calls if c[:2] == ["tab", "create"]) == 3  # a send that drew an error is retried twice
+
+
+def test_research_stuck_on_starting_is_failed_not_timed_out(tmp_path):
+    """2026-11-29: a run sat on 'Starting research...' until the 3600s timeout."""
+    class Stuck(FakeOrca):
+        def _snapshot(self):
+            if self.phase == "running":
+                return snap("running").replace("Stop response", "Stop response") + '\n  - StaticText "Starting research..."\n'
+            return super()._snapshot()
+    fake = Stuck()
+    run, _, clk = run_it(tmp_path, runner=fake, cfg=dict(CFG, start_stall=120.0))
+    assert run["status"] == "failed"
+    assert clk.t < 600
+    assert "Starting research" in json.loads((tmp_path / run["run_id"] / "interaction.json").read_text())["reason"]
+
+
+def test_deep_research_under_more_tools_submenu(tmp_path):
+    """2026-11-29: the tools menu lists Deep research only under 'More tools'; the run timed out on the menu."""
+    class Collapsed(FakeOrca):
+        FLOW = {**FakeOrca.FLOW, ("composer", r"^Upload & tools"): "tools_menu_collapsed"}
+    fake = Collapsed()
+    run, _, _ = run_it(tmp_path, runner=fake)
+    assert run["status"] == "completed"
+    names = [c for c in fake.calls if c[0] == "click"]
+    assert [c[2] for c in names][:3] == ["@e13", "@e33", "@e35"]  # tools, More tools, Deep research
+
+
+def test_old_ui_table_has_no_more_tools_entry():
+    assert dr.find_ref((FIX / "tools_menu_collapsed.txt").read_text(), "more_tools")
+    assert not dr.find_ref((FIX / "tools_menu_collapsed.txt").read_text(), "deep_research")
 
 
 def test_no_api_key_anywhere(tmp_path):

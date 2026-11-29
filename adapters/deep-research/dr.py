@@ -32,7 +32,7 @@ VERDICTS = ("CONFIRMED", "WEAKENED", "REFUTED", "UNREACHABLE")
 MAX_CONFIDENCE = 0.4
 DEFAULT_JUDGE = "claude -p --model haiku --output-format json"
 
-EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_LOGIN, EXIT_API, EXIT_NOPAINT = 0, 1, 2, 3, 4, 5
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_LOGIN, EXIT_API, EXIT_NOPAINT, EXIT_NOPLAN = 0, 1, 2, 3, 4, 5, 6
 
 
 class DrError(Exception):
@@ -119,9 +119,15 @@ UI = {
     # signed-out pages show a "Sign in" button; signed-in pages do not.
     "signed_out": ("button", r"^Sign in( to |$)"),
     "prompt": ("textbox", r"^Enter a prompt"),
+    # Since 2026-11-29 the composer has a model picker. Deep research never produces a plan on the
+    # sticky "Neon" model (stuck on "Generating research plan"), so the engine selects Auto first.
+    "mode_picker": ("button", r"^Open mode picker, currently "),
+    "mode_auto": ("menuitemradio", r"^Auto\b"),
     # opens a menu whose items include the Deep research checkbox.
     "tools": ("button", r"^(Upload & tools|Tools)\b"),
     "deep_research": ("menuitemcheckbox", r"^Deep research"),
+    # Observed 2026-11-29: some sessions list Deep research only under this submenu of the tools menu.
+    "more_tools": ("menuitem", r"^More tools"),
     # Deep research selected. Since 2026-11-27 Gemini shows no "Deselect Deep research" chip;
     # the composer gains a "Sources, ..." button instead (absent in plain chat). The chip is the fallback.
     "deep_research_on": [("button", r"^Sources\b"), ("button", r"^Deselect Deep research")],
@@ -158,6 +164,11 @@ NOTEBOOK_ID = re.compile(r"^https://gemini\.google\.com/notebook/([0-9a-f-]{20,}
 
 FAILED_TEXT = re.compile(r"(Something went wrong|couldn.t complete|research (failed|was cancelled)|"
                          r"reached your .*limit)", re.I)
+# Gemini's reply when it answers the submitted question with an error instead of a research plan
+# (observed 2026-11-29: "Sorry, something went wrong", "I encountered an error doing what you asked", "I seem to be encountering an error").
+PLAN_ERROR = re.compile(r'StaticText "([^"]*(?:something went wrong|encounter\w* an error)[^"]*)"', re.I)
+# The research card's caption before any research step shows. Observed 2026-11-29 stuck on it for 60 min.
+STARTING_TEXT = re.compile(r"Starting research\.\.\.")
 # Gemini's closing line once the research is done. The report card under it may be collapsed,
 # and then no report toolbar is on the page (observed 2026-11-26 on an unattended run).
 COMPLETED_TEXT = re.compile(r"I.ve completed your research", re.I)
@@ -436,8 +447,14 @@ class GeminiWebEngine(Engine):
         return None
 
     def _open_tools_menu(self, snap):
-        return (self._click_until(snap, "tools", lambda s: find_ref(s, "deep_research"))
+        """Open the tools menu and, when the research entry sits under 'More tools', expand that submenu."""
+        snap = (self._click_until(snap, "tools", lambda s: find_ref(s, "deep_research") or find_ref(s, "more_tools"))
                 or self._until("deep_research", "the tools menu entry"))
+        if not find_ref(snap, "deep_research") and find_ref(snap, "more_tools"):
+            snap = (self._click_until(snap, "more_tools", lambda s: find_ref(s, "deep_research"),
+                                      already=lambda s: bool(find_ref(s, "deep_research")))
+                    or self._until("deep_research", "the tools menu entry"))
+        return snap
 
     def _send(self, snap):
         """Click send until the page moves to a conversation URL (the send button stays, disabled)."""
@@ -461,7 +478,7 @@ class GeminiWebEngine(Engine):
         """Set up and submit. Failures before the send click leave nothing in flight, so the whole
         setup is retried once in a fresh tab; a failure from the send click on is never retried
         (a second submit would start a second research run). Every failure leaves a bundle first."""
-        for attempt in range(2):
+        for attempt in range(3):
             self._step, self._sent, self._filled = "open", False, False
             try:
                 return self._start(question)
@@ -472,7 +489,10 @@ class GeminiWebEngine(Engine):
                     if isinstance(e, DrError):
                         e.bundles = list(self.failure_bundles)
                 self.browser.close()
-                retry = (attempt == 0 and not self._sent and isinstance(e, DrError) and e.code == EXIT_API)
+                retry = (isinstance(e, DrError) and (
+                    (attempt == 0 and not self._sent and e.code == EXIT_API)
+                    # an error reply means no research was started, so a fresh send cannot duplicate a run
+                    or (attempt < 2 and e.code == EXIT_NOPLAN)))
                 if not retry:
                     raise
 
@@ -542,6 +562,35 @@ class GeminiWebEngine(Engine):
         return self._click_until(snap, "deep_research", lambda s: find_ref(s, "deep_research_on"),
                                  prepare=reopen, already=lambda s: is_checked(s, "deep_research"))
 
+    def _select_auto_model(self, snap):
+        """Switch the composer's model picker to Auto when it shows another model. Returns a fresh snapshot."""
+        picker = next(((n, r) for role, n, r in parse_snapshot(snap)
+                       if role == "button" and re.search(UI["mode_picker"][1], n)), None)
+        if not picker or re.search(r"currently Auto\b", picker[0]):
+            return snap
+        self._step = "model select"
+        menu = self._click_until(snap, "mode_picker", lambda s: find_ref(s, "mode_auto"))
+        if not menu:
+            raise DrError("timed out waiting for the model menu entry", EXIT_API)
+        done = self._click_until(menu, "mode_auto", lambda s: any(
+            role == "button" and re.search(r"currently Auto\b", n) for role, n, _ in parse_snapshot(s)))
+        if not done:
+            raise DrError("timed out waiting for the Auto model to be selected", EXIT_API)
+        return done
+
+    def _wait_for_plan(self):
+        """Wait for the plan card. A reply that is an error message instead ends the wait at once with
+        EXIT_NOPLAN: Gemini accepted the send but will not start a research run for this question."""
+        def probe():
+            s = self.browser.snapshot()
+            if find_ref(s, "start_research"):
+                return s
+            m = PLAN_ERROR.search(s)
+            if m and not find_ref(s, "running"):
+                raise DrError(f"Gemini answered with an error instead of a research plan: {m.group(1)!r}", EXIT_NOPLAN)
+            return None
+        return wait_for(probe, self.step_timeout, self.sleep, self.clock, what="the research plan")
+
     def _start(self, question):
         b = self.browser
         b.open(GEMINI_URL)
@@ -550,6 +599,7 @@ class GeminiWebEngine(Engine):
         if find_ref(snap, "signed_out"):
             raise DrError("Orca's browser is not signed in to Google: sign in at gemini.google.com "
                           "in Orca's default browser profile, then retry", EXIT_LOGIN)
+        snap = self._select_auto_model(snap)
         if find_ref(snap, "deep_research_on"):
             pass  # Gemini kept the research mode selected from an earlier chat; toggling it would switch it off.
         else:
@@ -571,7 +621,7 @@ class GeminiWebEngine(Engine):
         self._sent = True
         cid = self._send(snap)
         self._step = "research plan"
-        snap = self._until("start_research", "the research plan")
+        snap = self._wait_for_plan()
         self._step = "plan start"
         if not self._click_until(snap, "start_research",
                                  lambda s: not find_ref(s, "start_research") or find_ref(s, "running")):
@@ -599,6 +649,14 @@ class GeminiWebEngine(Engine):
             return dict(base, state="completed", markdown=raw.get("markdown", ""))
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")
+        if STARTING_TEXT.search(snap):
+            self._starting_since = getattr(self, "_starting_since", None) or self.clock()
+            stalled = self.clock() - self._starting_since
+            if stalled > float(self.cfg.get("start_stall", 900.0)):
+                return dict(base, state="failed",
+                            reason=f"gemini never started the research: the card still read 'Starting research...' after {int(stalled)}s")
+        else:
+            self._starting_since = None
         return dict(base, state="in_progress")
 
     def cancel(self, ident):

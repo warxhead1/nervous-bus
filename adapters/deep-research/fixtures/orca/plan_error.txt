@@ -1,0 +1,71 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app/CONVID
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+      - generic
+        - generic
+          - heading "Conversation with Gemini" [level=1, ref=e56]
+          - generic
+            - generic [ref=e66] clickable [cursor:pointer]
+              - generic
+                - heading "You said [question redacted]" [level=5, ref=e67]
+                  - StaticText "You said [question redacted]"
+                - paragraph
+                  - StaticText "[question redacted]"
+              - generic
+                - button "Expand" [expanded=false, ref=e68]
+            - button "Copy prompt" [ref=e64]
+            - button "Edit" [ref=e65]
+            - generic
+              - heading "Gemini said" [level=6, ref=e69]
+              - paragraph
+                - StaticText "Sorry, something went wrong. Please try your request again."
+              - button "Good response" [ref=e70]
+              - button "Bad response" [ref=e71]
+              - button "Redo" [ref=e72]
+              - button "Copy" [ref=e73]
+              - button "Show more options" [ref=e74]
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e14]
+                  - button "Deselect Deep research" [ref=e36]
+                    - StaticText "Deep research"
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e53]: [prompt text redacted]
+
+                      - StaticText "What do you want to research?"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Auto" [expanded=false, ref=e17]
+                        - StaticText "Auto"
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e23]
+                  - button "Sources, Google Search selected" [expanded=false, ref=e51]
+                    - StaticText "Sources"
+                  - button "Files" [ref=e52]
+                    - StaticText "Files"
+            - paragraph
+              - StaticText "Gemini is AI and can make mistakes."
+    - generic [ref=e62] focusable [tabindex]
+      - button "Open menu for conversation actions." [ref=e63]
+  - StaticText "Generating research plan"

@@ -39,7 +39,7 @@ Frontmatter is validated before the file is written: `category: research`, `sour
 
 ## Gemini web UI selectors
 
-All labels, roles and regexes live in the `UI` and `NB` tables at the top of the engine in `dr.py`. Every entry was read from a live signed-in snapshot (2026-11-26). When the UI changes, edit the table only.
+Before opening the tools menu `dr` switches the composer's model picker to Auto: on the sticky deeper-analysis model Deep research never produced a plan (2026-11-29). All labels, roles and regexes live in the `UI` and `NB` tables at the top of the engine in `dr.py`. Every entry was read from a live signed-in snapshot (2026-11-26). When the UI changes, edit the table only.
 
 ## Notebook import
 

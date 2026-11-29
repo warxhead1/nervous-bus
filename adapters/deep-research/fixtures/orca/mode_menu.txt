@@ -1,0 +1,80 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e59]
+    - region "Side Navigation" [ref=e58]
+      - generic
+        - navigation "Main actions menu" [ref=e60]
+          - link "New chat" [ref=e65]
+        - navigation "Additional actions menu" [ref=e61]
+          - link "Search chats" [ref=e66]
+          - link "Library" [ref=e67]
+          - link "Images" [ref=e68]
+          - link "Scheduled" [ref=e69]
+          - link "Daily brief" [ref=e70]
+      - group
+        - button "Settings" [expanded=false, ref=e64]
+    - generic
+      - generic
+      - generic
+        - generic
+          - generic
+            - generic
+              - heading "Where should we start?" [level=1, ref=e75]
+                - StaticText "Where should we start?"
+              - group "Suggested prompts"
+                - generic
+                  - button "Give me writing prompts based on my life" [ref=e76]
+                    - StaticText "Give me writing prompts based on my life"
+                - generic
+                  - button "Draft a professional email" [ref=e77]
+                    - StaticText "Draft a professional email"
+                - generic
+                  - button "Help me choose my next vacation" [ref=e78]
+                    - StaticText "Help me choose my next vacation"
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e71]
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e79]: 
+
+                      - StaticText "Type @ for connectors, skills and more"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=true, ref=e74]
+                        - StaticText "Deeper"
+                      - group
+                        - menu
+                          - menuitemradio "Auto Adapts to your needs" [checked=false, ref=e81]
+                            - StaticText "Auto"
+                            - StaticText "Adapts to your needs"
+                          - menuitemradio "Everyday help 4 Hydrogen" [checked=false, ref=e82]
+                            - StaticText "Everyday help"
+                            - StaticText "4 Hydrogen"
+                          - menuitemradio "Selected Deeper analysis 4 Deeper" [checked=true, ref=e83]
+                            - StaticText "Deeper analysis"
+                            - StaticText "4 Deeper"
+                          - menuitemradio "Code & complex work 4 Carbon" [checked=false, ref=e84]
+                            - StaticText "Code & complex work"
+                            - StaticText "4 Carbon"
+                          - separator
+                          - menuitem "Thinking level" [expanded=false, ref=e85]
+                            - StaticText "Thinking level"
+                          - group
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e80]
+              - group
+                - generic
+                  - button "Chat" [ref=e72]
+                    - StaticText "Chat"
+                  - button "Task" [ref=e73]
+                    - StaticText "Task"
+            - paragraph
+              - LineBreak "\n"
+    - button "Turn on temporary chat" [ref=e63]
