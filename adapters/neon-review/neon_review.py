@@ -602,7 +602,7 @@ def finish(args: argparse.Namespace, out_path: Path, work: Path, gates: dict[str
         sys.stderr.write(f"neon-review: agy exceeded {args.timeout}s\n")
         emit({"verdict": "timeout", "findings": [], "spec_rows": [], **meta})
         return EXIT_NEGATIVE
-    if rc != 0 and not raw.strip():
+    if not raw.strip():
         return fail(EXIT_UNREACHABLE, f"agy exited {rc} with no output: {err.strip()[-500:]}", **meta)
     result = classify(raw)
     if rc != 0 and result["verdict"] in ("unparsed", "PASS"):
