@@ -165,6 +165,8 @@ FAILED_TEXT = re.compile(r"(Something went wrong|couldn.t complete|research (fai
 # Gemini's reply when it answers the submitted question with an error instead of a research plan
 # (observed 2026-11-29: "Sorry, something went wrong..." and "I encountered an error doing what you asked").
 PLAN_ERROR = re.compile(r'StaticText "([^"]*(?:something went wrong|encountered an error)[^"]*)"', re.I)
+# The research card's caption before any research step shows. Observed 2026-11-29 stuck on it for 60 min.
+STARTING_TEXT = re.compile(r"Starting research\.\.\.")
 # Gemini's closing line once the research is done. The report card under it may be collapsed,
 # and then no report toolbar is on the page (observed 2026-11-26 on an unattended run).
 COMPLETED_TEXT = re.compile(r"I.ve completed your research", re.I)
@@ -636,6 +638,14 @@ class GeminiWebEngine(Engine):
             return dict(base, state="completed", markdown=raw.get("markdown", ""))
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")
+        if STARTING_TEXT.search(snap):
+            self._starting_since = getattr(self, "_starting_since", None) or self.clock()
+            stalled = self.clock() - self._starting_since
+            if stalled > float(self.cfg.get("start_stall", 900.0)):
+                return dict(base, state="failed",
+                            reason=f"gemini never started the research: the card still read 'Starting research...' after {int(stalled)}s")
+        else:
+            self._starting_since = None
         return dict(base, state="in_progress")
 
     def cancel(self, ident):

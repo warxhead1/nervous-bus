@@ -238,6 +238,20 @@ def test_error_reply_instead_of_plan_exits_with_the_distinct_code(tmp_path):
     assert clk.t < 30  # no step-timeout wait
 
 
+def test_research_stuck_on_starting_is_failed_not_timed_out(tmp_path):
+    """2026-11-29: a run sat on 'Starting research...' until the 3600s timeout."""
+    class Stuck(FakeOrca):
+        def _snapshot(self):
+            if self.phase == "running":
+                return snap("running").replace("Stop response", "Stop response") + '\n  - StaticText "Starting research..."\n'
+            return super()._snapshot()
+    fake = Stuck()
+    run, _, clk = run_it(tmp_path, runner=fake, cfg=dict(CFG, start_stall=120.0))
+    assert run["status"] == "failed"
+    assert clk.t < 600
+    assert "Starting research" in json.loads((tmp_path / run["run_id"] / "interaction.json").read_text())["reason"]
+
+
 def test_no_api_key_anywhere(tmp_path):
     _, fake, _ = run_it(tmp_path)
     assert not any("key" in " ".join(c).lower() for c in fake.calls)
