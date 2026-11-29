@@ -52,6 +52,8 @@ class FakeOrca:
         ("composer", r"^Upload & tools"): "tools_menu",
         ("tools_menu", r"^Deep research"): "composer_dr",
         ("composer_sticky", r"^Open mode picker"): "mode_menu",
+        ("tools_menu_collapsed", r"^More tools"): "tools_menu_more",
+        ("tools_menu_more", r"^Deep research"): "composer_dr",
         ("mode_menu", r"^Auto\b"): "composer_auto",
         ("composer_auto", r"^Upload & tools"): "tools_menu",
         ("ready", r"^Send message"): "plan",
@@ -59,7 +61,8 @@ class FakeOrca:
         ("done_collapsed", r"^$"): "done",  # the unnamed report card
     }
     # Real signed-in captures (scrubbed); "failed" is the only synthetic one (no real failure was observed).
-    SNAP = {"composer_sticky": "composer_sticky", "mode_menu": "mode_menu", "composer_auto": "composer_auto",
+    SNAP = {"tools_menu_collapsed": "tools_menu_collapsed", "tools_menu_more": "tools_menu_more",
+            "composer_sticky": "composer_sticky", "mode_menu": "mode_menu", "composer_auto": "composer_auto",
             "composer": "composer", "tools_menu": "tools_menu",
             "composer_dr": "composer_dr", "ready": "ready_to_send",
             "plan": "plan", "done": "done", "failed": "synthetic_failed",
@@ -252,6 +255,22 @@ def test_research_stuck_on_starting_is_failed_not_timed_out(tmp_path):
     assert run["status"] == "failed"
     assert clk.t < 600
     assert "Starting research" in json.loads((tmp_path / run["run_id"] / "interaction.json").read_text())["reason"]
+
+
+def test_deep_research_under_more_tools_submenu(tmp_path):
+    """2026-11-29: the tools menu lists Deep research only under 'More tools'; the run timed out on the menu."""
+    class Collapsed(FakeOrca):
+        FLOW = {**FakeOrca.FLOW, ("composer", r"^Upload & tools"): "tools_menu_collapsed"}
+    fake = Collapsed()
+    run, _, _ = run_it(tmp_path, runner=fake)
+    assert run["status"] == "completed"
+    names = [c for c in fake.calls if c[0] == "click"]
+    assert [c[2] for c in names][:3] == ["@e13", "@e33", "@e35"]  # tools, More tools, Deep research
+
+
+def test_old_ui_table_has_no_more_tools_entry():
+    assert dr.find_ref((FIX / "tools_menu_collapsed.txt").read_text(), "more_tools")
+    assert not dr.find_ref((FIX / "tools_menu_collapsed.txt").read_text(), "deep_research")
 
 
 def test_no_api_key_anywhere(tmp_path):

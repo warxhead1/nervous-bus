@@ -1,0 +1,82 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+      - generic
+        - generic
+          - generic
+            - generic
+              - heading "Where should we start?" [level=1, ref=e18]
+                - StaticText "Where should we start?"
+              - group "Suggested prompts"
+                - generic
+                  - button "Agent harness design updates" [ref=e19]
+                    - StaticText "Agent harness design updates"
+                - generic
+                  - button "Crowd allegiance visual mechanics" [ref=e20]
+                    - StaticText "Crowd allegiance visual mechanics"
+                - generic
+                  - button "Build a weekend trip plan for me" [ref=e21]
+                    - StaticText "Build a weekend trip plan for me"
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=true, ref=e14]
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e22]: 
+
+                      - StaticText "Ask Gemini"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Auto" [expanded=false, ref=e17]
+                        - StaticText "Auto"
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e23]
+              - group
+                - generic
+                  - button "Chat" [ref=e15]
+                    - StaticText "Chat"
+                  - button "Task" [ref=e16]
+                    - StaticText "Task"
+            - paragraph
+              - LineBreak "\n"
+    - button "Turn on temporary chat" [ref=e6]
+  - menu "Menu options" [ref=e24] focusable [tabindex]
+    - menuitem "Upload files. Documents, data, code files" [ref=e25]
+      - StaticText "Upload files"
+    - menuitem "Add from Drive. Sheets, Docs, Slides" [ref=e26]
+      - StaticText "Add from Drive"
+    - menuitem "More uploads" [expanded=false, ref=e27]
+      - StaticText "More uploads"
+    - separator
+    - menuitemcheckbox "Search Google" [checked=false, ref=e28]
+      - StaticText "Search Google"
+    - menuitemcheckbox "Create image" [checked=false, ref=e29]
+      - StaticText "Create image"
+    - menuitemcheckbox "Create video" [checked=false, ref=e30]
+      - StaticText "Create video"
+    - menuitemcheckbox "Create music" [checked=false, ref=e31]
+      - StaticText "Create music"
+    - menuitemcheckbox "Canvas" [checked=false, ref=e32]
+      - StaticText "Canvas"
+    - menuitem "More tools" [expanded=false, ref=e33]
+      - StaticText "More tools"

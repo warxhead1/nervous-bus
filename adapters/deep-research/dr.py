@@ -126,6 +126,8 @@ UI = {
     # opens a menu whose items include the Deep research checkbox.
     "tools": ("button", r"^(Upload & tools|Tools)\b"),
     "deep_research": ("menuitemcheckbox", r"^Deep research"),
+    # Observed 2026-11-29: some sessions list Deep research only under this submenu of the tools menu.
+    "more_tools": ("menuitem", r"^More tools"),
     # Deep research selected. Since 2026-11-27 Gemini shows no "Deselect Deep research" chip;
     # the composer gains a "Sources, ..." button instead (absent in plain chat). The chip is the fallback.
     "deep_research_on": [("button", r"^Sources\b"), ("button", r"^Deselect Deep research")],
@@ -445,8 +447,14 @@ class GeminiWebEngine(Engine):
         return None
 
     def _open_tools_menu(self, snap):
-        return (self._click_until(snap, "tools", lambda s: find_ref(s, "deep_research"))
+        """Open the tools menu and, when the research entry sits under 'More tools', expand that submenu."""
+        snap = (self._click_until(snap, "tools", lambda s: find_ref(s, "deep_research") or find_ref(s, "more_tools"))
                 or self._until("deep_research", "the tools menu entry"))
+        if not find_ref(snap, "deep_research") and find_ref(snap, "more_tools"):
+            snap = (self._click_until(snap, "more_tools", lambda s: find_ref(s, "deep_research"),
+                                      already=lambda s: bool(find_ref(s, "deep_research")))
+                    or self._until("deep_research", "the tools menu entry"))
+        return snap
 
     def _send(self, snap):
         """Click send until the page moves to a conversation URL (the send button stays, disabled)."""
