@@ -1,0 +1,62 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e59]
+    - region "Side Navigation" [ref=e58]
+      - generic
+        - navigation "Main actions menu" [ref=e60]
+          - link "New chat" [ref=e65]
+        - navigation "Additional actions menu" [ref=e61]
+          - link "Search chats" [ref=e66]
+          - link "Library" [ref=e67]
+          - link "Images" [ref=e68]
+          - link "Scheduled" [ref=e69]
+          - link "Daily brief" [ref=e70]
+      - group
+        - button "Settings" [expanded=false, ref=e64]
+    - generic
+      - generic
+      - generic
+        - generic
+          - generic
+            - generic
+              - heading "Where should we start?" [level=1, ref=e75]
+                - StaticText "Where should we start?"
+              - group "Suggested prompts"
+                - generic
+                  - button "Give me writing prompts based on my life" [ref=e76]
+                    - StaticText "Give me writing prompts based on my life"
+                - generic
+                  - button "Draft a professional email" [ref=e77]
+                    - StaticText "Draft a professional email"
+                - generic
+                  - button "Help me choose my next vacation" [ref=e78]
+                    - StaticText "Help me choose my next vacation"
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e71]
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e79]: 
+
+                      - StaticText "Ask Gemini"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=false, ref=e74]
+                        - StaticText "Deeper"
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e80]
+              - group
+                - generic
+                  - button "Chat" [ref=e72]
+                    - StaticText "Chat"
+                  - button "Task" [ref=e73]
+                    - StaticText "Task"
+            - paragraph
+              - LineBreak "\n"
+    - button "Turn on temporary chat" [ref=e63]

@@ -51,12 +51,16 @@ class FakeOrca:
     FLOW = {  # (phase, clicked name regex) -> next phase
         ("composer", r"^Upload & tools"): "tools_menu",
         ("tools_menu", r"^Deep research"): "composer_dr",
+        ("composer_sticky", r"^Open mode picker"): "mode_menu",
+        ("mode_menu", r"^Auto\b"): "composer_auto",
+        ("composer_auto", r"^Upload & tools"): "tools_menu",
         ("ready", r"^Send message"): "plan",
         ("plan", r"^Start research"): "running",
         ("done_collapsed", r"^$"): "done",  # the unnamed report card
     }
     # Real signed-in captures (scrubbed); "failed" is the only synthetic one (no real failure was observed).
-    SNAP = {"composer": "composer", "tools_menu": "tools_menu",
+    SNAP = {"composer_sticky": "composer_sticky", "mode_menu": "mode_menu", "composer_auto": "composer_auto",
+            "composer": "composer", "tools_menu": "tools_menu",
             "composer_dr": "composer_dr", "ready": "ready_to_send",
             "plan": "plan", "done": "done", "failed": "synthetic_failed",
             "running": "running", "done_collapsed": "done_collapsed"}
@@ -198,6 +202,24 @@ def test_start_follows_the_ui_order(tmp_path):
     clicks = [c for c in fake.calls if c[0] == "click"]
     assert [c[2] for c in clicks] == ["@e13", "@e31", "@e36", "@e179"]  # tools, deep research, send, start
     assert fake.calls[0][:3] == ["tab", "create", "--url"] and fake.calls[0][3].startswith("https://gemini.google.com")
+
+
+def test_sticky_model_is_switched_to_auto_before_deep_research(tmp_path):
+    """2026-11-29: Deep research on the picker's sticky deeper-analysis model never produced a plan, so dr picks Auto first."""
+    fake = FakeOrca(first="composer_sticky")
+    run_it(tmp_path, runner=fake)
+    clicked = []
+    for c in fake.calls:
+        if c[0] == "click":
+            clicked.append(c[2])
+    assert clicked[:4] == ["@e74", "@e81", "@e71", "@e31"]  # picker, Auto, tools, deep research
+    assert fake.phase in ("done", "running", "plan")
+
+
+def test_auto_model_already_selected_is_not_touched():
+    snap_auto = (FIX / "composer_auto.txt").read_text()
+    assert dr.find_ref(snap_auto, "mode_picker")
+    assert dr.find_ref((FIX / "mode_menu.txt").read_text(), "mode_auto")
 
 
 def test_no_api_key_anywhere(tmp_path):

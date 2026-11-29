@@ -119,6 +119,10 @@ UI = {
     # signed-out pages show a "Sign in" button; signed-in pages do not.
     "signed_out": ("button", r"^Sign in( to |$)"),
     "prompt": ("textbox", r"^Enter a prompt"),
+    # Since 2026-11-29 the composer has a model picker. Deep research never produces a plan on the
+    # sticky "Neon" model (stuck on "Generating research plan"), so the engine selects Auto first.
+    "mode_picker": ("button", r"^Open mode picker, currently "),
+    "mode_auto": ("menuitemradio", r"^Auto\b"),
     # opens a menu whose items include the Deep research checkbox.
     "tools": ("button", r"^(Upload & tools|Tools)\b"),
     "deep_research": ("menuitemcheckbox", r"^Deep research"),
@@ -542,6 +546,22 @@ class GeminiWebEngine(Engine):
         return self._click_until(snap, "deep_research", lambda s: find_ref(s, "deep_research_on"),
                                  prepare=reopen, already=lambda s: is_checked(s, "deep_research"))
 
+    def _select_auto_model(self, snap):
+        """Switch the composer's model picker to Auto when it shows another model. Returns a fresh snapshot."""
+        picker = next(((n, r) for role, n, r in parse_snapshot(snap)
+                       if role == "button" and re.search(UI["mode_picker"][1], n)), None)
+        if not picker or re.search(r"currently Auto\b", picker[0]):
+            return snap
+        self._step = "model select"
+        menu = self._click_until(snap, "mode_picker", lambda s: find_ref(s, "mode_auto"))
+        if not menu:
+            raise DrError("timed out waiting for the model menu entry", EXIT_API)
+        done = self._click_until(menu, "mode_auto", lambda s: any(
+            role == "button" and re.search(r"currently Auto\b", n) for role, n, _ in parse_snapshot(s)))
+        if not done:
+            raise DrError("timed out waiting for the Auto model to be selected", EXIT_API)
+        return done
+
     def _start(self, question):
         b = self.browser
         b.open(GEMINI_URL)
@@ -550,6 +570,7 @@ class GeminiWebEngine(Engine):
         if find_ref(snap, "signed_out"):
             raise DrError("Orca's browser is not signed in to Google: sign in at gemini.google.com "
                           "in Orca's default browser profile, then retry", EXIT_LOGIN)
+        snap = self._select_auto_model(snap)
         if find_ref(snap, "deep_research_on"):
             pass  # Gemini kept the research mode selected from an earlier chat; toggling it would switch it off.
         else:
