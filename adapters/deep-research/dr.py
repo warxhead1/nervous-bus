@@ -1063,6 +1063,83 @@ def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, conf
     return out, p.stdout.strip()
 
 
+# ---------------------------------------------------------------- hearth sink
+
+def claims_from_audit(audit):
+    """Group audit items by claim sentence: [{text, span, sources [{url, title, verdict, reason, fetched_at}]}]."""
+    by_claim = {}
+    for it in audit["items"]:
+        c = by_claim.setdefault(it["claim_span"], {"text": it["claim_span"], "span": it["claim_span"], "sources": []})
+        c["sources"].append({"url": it["url"], "title": it.get("title", ""), "verdict": it["verdict"],
+                             "reason": it.get("reason", ""), "fetched_at": it.get("fetched_at")})
+    return list(by_claim.values())
+
+
+def vault_dir(project, vault_root=None):
+    root = Path(vault_root or os.environ.get("KB_VAULT") or Path.home() / "knowledge" / "indexed")
+    return root / project / "research"
+
+
+def write_claims_sidecar(run, audit, rdir, project, vault_root=None):
+    """Write <run_id>.claims.json next to the vault note, else next to the rendered note in the run dir."""
+    body = {"run_id": run["run_id"], "audited_at": audit["audited_at"], "judge": audit.get("judge_cmd", ""),
+            "claims": claims_from_audit(audit)}
+    vd = vault_dir(project, vault_root)
+    out_dir = vd if (vd / f"{run['run_id']}.md").is_file() else rdir / "kb"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{run['run_id']}.claims.json"
+    write_json(out, body)
+    return out, body
+
+
+def _hearth_base():
+    return (os.environ.get("HEARTH_API_URL") or "https://localhost:8421").rstrip("/")
+
+
+def hearth_post(path, payload, timeout=60.0):
+    """POST JSON to hearth-api. The bearer token comes from HEARTH_API_TOKEN, which
+    `hearth-vault exec --prefix <p>/ -- dr sink hearth ...` injects; it is never printed.
+    Without one, a loopback server issues a local token."""
+    import ssl
+    base = _hearth_base()
+    host = urllib.parse.urlparse(base).hostname or ""
+    ctx = None
+    if base.startswith("https://") and host in ("localhost", "127.0.0.1", "::1"):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+    def call(url, body, token=None):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json"})
+        if token:
+            req.add_header("authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise DrError(f"hearth {path}: HTTP {e.code} {e.read()[:200].decode('utf-8', 'replace')}")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise DrError(f"hearth {path}: {type(e).__name__}")
+    token = (os.environ.get("HEARTH_API_TOKEN") or "").strip()
+    if not token and host in ("localhost", "127.0.0.1", "::1"):
+        token = call(base + "/api/auth/local-token", {"subject": "dr-sink-hearth"}).get("access_token", "")
+    return call(base + "/api" + path, payload, token or None)
+
+
+def sink_hearth(run, rdir, collection_id, project, post=hearth_post, vault_root=None):
+    if run["status"] != "completed":
+        raise DrError(f"run is {run['status']}, nothing to sink")
+    ap = rdir / "audit.json"
+    if not ap.is_file():
+        raise DrError(f"run {run['run_id']} is un-audited; run `dr audit` first")
+    audit = json.loads(ap.read_text())
+    sidecar, body = write_claims_sidecar(run, audit, rdir, project, vault_root)
+    res = post("/kb/research/runs", {"run_id": run["run_id"], "collection_id": collection_id,
+                                     "judge": body["judge"], "claims": body["claims"]})
+    return sidecar, res
+
+
 # ---------------------------------------------------------------- notebook
 
 def notebook_import(run, rdir, runner, notebook_id=None, sleep=time.sleep, clock=time.monotonic,
@@ -1184,6 +1261,10 @@ def build_parser():
     kk.add_argument("--project", default="research")
     kk.add_argument("--allow-unaudited", action="store_true")
     kk.add_argument("--render-only", action="store_true", help="write the markdown, do not call kb")
+    kh = ks.add_parser("hearth", help="write the claims sidecar and land the claims in a Hearth collection")
+    kh.add_argument("run_id")
+    kh.add_argument("--collection", required=True, help="Hearth collection id")
+    kh.add_argument("--project", default="research", help="vault project that holds the run's note")
     n = sub.add_parser("notebook", help="add an audited run to Gemini Notebook through Orca's browser")
     n.add_argument("run_id")
     n.add_argument("--notebook-id", help="existing notebook id; default creates a new notebook")
@@ -1248,6 +1329,11 @@ def main(argv=None, runner=None, lint=outbound_terms):
             run, rdir = load_run(runs_dir, args.run_id)
             out, res = sink_kb(run, rdir, args.project, args.allow_unaudited, cfg["kb_bin"], args.render_only)
             print(json.dumps({"file": str(out), "kb": res}))
+            return EXIT_OK
+        if args.cmd == "sink" and args.sink == "hearth":
+            run, rdir = load_run(runs_dir, args.run_id)
+            out, res = sink_hearth(run, rdir, args.collection, args.project)
+            print(json.dumps({"sidecar": str(out), "hearth": res}))
             return EXIT_OK
         if args.cmd == "notebook":
             run, rdir = load_run(runs_dir, args.run_id)
