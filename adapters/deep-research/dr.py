@@ -32,7 +32,7 @@ VERDICTS = ("CONFIRMED", "WEAKENED", "REFUTED", "UNREACHABLE")
 MAX_CONFIDENCE = 0.4
 DEFAULT_JUDGE = "claude -p --model haiku --output-format json"
 
-EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_LOGIN, EXIT_API, EXIT_NOPAINT = 0, 1, 2, 3, 4, 5
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_LOGIN, EXIT_API, EXIT_NOPAINT, EXIT_NOPLAN = 0, 1, 2, 3, 4, 5, 6
 
 
 class DrError(Exception):
@@ -162,6 +162,9 @@ NOTEBOOK_ID = re.compile(r"^https://gemini\.google\.com/notebook/([0-9a-f-]{20,}
 
 FAILED_TEXT = re.compile(r"(Something went wrong|couldn.t complete|research (failed|was cancelled)|"
                          r"reached your .*limit)", re.I)
+# Gemini's reply when it answers the submitted question with an error instead of a research plan
+# (observed 2026-11-29: "Sorry, something went wrong..." and "I encountered an error doing what you asked").
+PLAN_ERROR = re.compile(r'StaticText "([^"]*(?:something went wrong|encountered an error)[^"]*)"', re.I)
 # Gemini's closing line once the research is done. The report card under it may be collapsed,
 # and then no report toolbar is on the page (observed 2026-11-26 on an unattended run).
 COMPLETED_TEXT = re.compile(r"I.ve completed your research", re.I)
@@ -562,6 +565,19 @@ class GeminiWebEngine(Engine):
             raise DrError("timed out waiting for the Auto model to be selected", EXIT_API)
         return done
 
+    def _wait_for_plan(self):
+        """Wait for the plan card. A reply that is an error message instead ends the wait at once with
+        EXIT_NOPLAN: Gemini accepted the send but will not start a research run for this question."""
+        def probe():
+            s = self.browser.snapshot()
+            if find_ref(s, "start_research"):
+                return s
+            m = PLAN_ERROR.search(s)
+            if m and not find_ref(s, "running"):
+                raise DrError(f"Gemini answered with an error instead of a research plan: {m.group(1)!r}", EXIT_NOPLAN)
+            return None
+        return wait_for(probe, self.step_timeout, self.sleep, self.clock, what="the research plan")
+
     def _start(self, question):
         b = self.browser
         b.open(GEMINI_URL)
@@ -592,7 +608,7 @@ class GeminiWebEngine(Engine):
         self._sent = True
         cid = self._send(snap)
         self._step = "research plan"
-        snap = self._until("start_research", "the research plan")
+        snap = self._wait_for_plan()
         self._step = "plan start"
         if not self._click_until(snap, "start_research",
                                  lambda s: not find_ref(s, "start_research") or find_ref(s, "running")):

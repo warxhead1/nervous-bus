@@ -222,6 +222,22 @@ def test_auto_model_already_selected_is_not_touched():
     assert dr.find_ref((FIX / "mode_menu.txt").read_text(), "mode_auto")
 
 
+def test_error_reply_instead_of_plan_exits_with_the_distinct_code(tmp_path):
+    """2026-11-29: Gemini answered 'Sorry, something went wrong' to the send; dr waited out the step timeout."""
+    class ErrorReply(FakeOrca):
+        def _snapshot(self):
+            if self.phase == "plan":
+                return snap("plan_error")
+            return super()._snapshot()
+    clk = Clock()
+    eng = dr.GeminiWebEngine(CFG, runner=ErrorReply(), sleep=clk.sleep, clock=clk.now)
+    with pytest.raises(dr.DrError) as e:
+        eng.start("What is AAIF?")
+    assert e.value.code == dr.EXIT_NOPLAN == 6
+    assert "something went wrong" in str(e.value).lower() and "research plan" in str(e.value)
+    assert clk.t < 30  # no step-timeout wait
+
+
 def test_no_api_key_anywhere(tmp_path):
     _, fake, _ = run_it(tmp_path)
     assert not any("key" in " ".join(c).lower() for c in fake.calls)
