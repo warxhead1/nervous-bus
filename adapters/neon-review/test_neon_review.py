@@ -38,6 +38,8 @@ if mode == "crashpass":
     sys.stdout.write("Reviewed 0 bytes.\nCOUNTS: BLOCKER=0 HIGH=0 MEDIUM=0 NIT=0\nVERDICT: PASS\n"); sys.stderr.write("boom\n"); sys.exit(9)
 if mode == "crash":
     sys.stdout.write("half a review\\n"); sys.stderr.write("boom\\n"); sys.exit(9)
+if mode == "silent":
+    sys.stderr.write("jetski: no output produced, a tool was auto-denied\n"); sys.exit(0)
 if mode == "dead":
     sys.stderr.write("backend down\n"); sys.exit(7)
 prompt = argv[argv.index("-p") + 1]
@@ -191,6 +193,12 @@ def test_unparsed_is_never_a_pass(env):
     assert rc == 1
     assert out["verdict"] == "unparsed"
     assert Path(out["raw_path"]).read_text().startswith("Reviewed")
+
+
+def test_empty_output_with_exit_zero_is_unreachable_and_keeps_stderr(env):
+    rc, out, _ = review(env, mode="silent")
+    assert rc == 3
+    assert "no output" in out["error"] and "auto-denied" in out["error"]
 
 
 def test_pass_with_high_finding_is_overridden_to_fail(env):
