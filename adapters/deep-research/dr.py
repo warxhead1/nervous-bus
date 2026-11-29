@@ -163,8 +163,8 @@ NOTEBOOK_ID = re.compile(r"^https://gemini\.google\.com/notebook/([0-9a-f-]{20,}
 FAILED_TEXT = re.compile(r"(Something went wrong|couldn.t complete|research (failed|was cancelled)|"
                          r"reached your .*limit)", re.I)
 # Gemini's reply when it answers the submitted question with an error instead of a research plan
-# (observed 2026-11-29: "Sorry, something went wrong..." and "I encountered an error doing what you asked").
-PLAN_ERROR = re.compile(r'StaticText "([^"]*(?:something went wrong|encountered an error)[^"]*)"', re.I)
+# (observed 2026-11-29: "Sorry, something went wrong", "I encountered an error doing what you asked", "I seem to be encountering an error").
+PLAN_ERROR = re.compile(r'StaticText "([^"]*(?:something went wrong|encounter\w* an error)[^"]*)"', re.I)
 # The research card's caption before any research step shows. Observed 2026-11-29 stuck on it for 60 min.
 STARTING_TEXT = re.compile(r"Starting research\.\.\.")
 # Gemini's closing line once the research is done. The report card under it may be collapsed,
@@ -470,7 +470,7 @@ class GeminiWebEngine(Engine):
         """Set up and submit. Failures before the send click leave nothing in flight, so the whole
         setup is retried once in a fresh tab; a failure from the send click on is never retried
         (a second submit would start a second research run). Every failure leaves a bundle first."""
-        for attempt in range(2):
+        for attempt in range(3):
             self._step, self._sent, self._filled = "open", False, False
             try:
                 return self._start(question)
@@ -481,7 +481,10 @@ class GeminiWebEngine(Engine):
                     if isinstance(e, DrError):
                         e.bundles = list(self.failure_bundles)
                 self.browser.close()
-                retry = (attempt == 0 and not self._sent and isinstance(e, DrError) and e.code == EXIT_API)
+                retry = (isinstance(e, DrError) and (
+                    (attempt == 0 and not self._sent and e.code == EXIT_API)
+                    # an error reply means no research was started, so a fresh send cannot duplicate a run
+                    or (attempt < 2 and e.code == EXIT_NOPLAN)))
                 if not retry:
                     raise
 

@@ -230,12 +230,14 @@ def test_error_reply_instead_of_plan_exits_with_the_distinct_code(tmp_path):
                 return snap("plan_error")
             return super()._snapshot()
     clk = Clock()
-    eng = dr.GeminiWebEngine(CFG, runner=ErrorReply(), sleep=clk.sleep, clock=clk.now)
+    fake = ErrorReply()
+    eng = dr.GeminiWebEngine(CFG, runner=fake, sleep=clk.sleep, clock=clk.now)
     with pytest.raises(dr.DrError) as e:
         eng.start("What is AAIF?")
     assert e.value.code == dr.EXIT_NOPLAN == 6
     assert "something went wrong" in str(e.value).lower() and "research plan" in str(e.value)
     assert clk.t < 30  # no step-timeout wait
+    assert sum(1 for c in fake.calls if c[:2] == ["tab", "create"]) == 3  # a send that drew an error is retried twice
 
 
 def test_research_stuck_on_starting_is_failed_not_timed_out(tmp_path):
