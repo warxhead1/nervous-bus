@@ -23,8 +23,8 @@ Google Gemini — https://gemini.google.com/app/CONVID
           - generic
             - generic [ref=e66] clickable [cursor:pointer]
               - generic
-                - heading "You said What content rules and age-rating criteria apply to a strategy game that depicts coerced or bound la…" [level=5, ref=e67]
-                  - StaticText "You said What content rules and age-rating criteria apply to a strategy game that depicts coerced or bound la…"
+                - heading "You said [question redacted]" [level=5, ref=e67]
+                  - StaticText "You said [question redacted]"
                 - paragraph
                   - StaticText "[question redacted]"
               - generic

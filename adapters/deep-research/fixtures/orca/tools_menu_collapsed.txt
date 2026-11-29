@@ -25,11 +25,11 @@ Google Gemini — https://gemini.google.com/app
                 - StaticText "Where should we start?"
               - group "Suggested prompts"
                 - generic
-                  - button "Agent harness design updates" [ref=e19]
-                    - StaticText "Agent harness design updates"
+                  - button "Conversation one" [ref=e19]
+                    - StaticText "Conversation one"
                 - generic
-                  - button "Crowd allegiance visual mechanics" [ref=e20]
-                    - StaticText "Crowd allegiance visual mechanics"
+                  - button "Conversation two" [ref=e20]
+                    - StaticText "Conversation two"
                 - generic
                   - button "Build a weekend trip plan for me" [ref=e21]
                     - StaticText "Build a weekend trip plan for me"
