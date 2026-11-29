@@ -1439,3 +1439,50 @@ def test_hearth_http_errors_do_not_echo_the_token(monkeypatch):
 def test_cli_parses_sink_hearth():
     a = dr.build_parser().parse_args(["sink", "hearth", "r1", "--collection", "c1"])
     assert (a.sink, a.run_id, a.collection, a.project) == ("hearth", "r1", "c1", "research")
+
+
+def test_audit_snapshots_the_page_text_by_sha(tmp_path):
+    run = {"run_id": "r1", "citations": [{"claim_span": "C", "url": "https://example.org/a", "title": "A"}]}
+    audit = dr.audit_run(run, tmp_path, lambda c, t: ("CONFIRMED", "ok"), lambda u: (200, "page body"))
+    sha = audit["items"][0]["content_sha"]
+    assert sha == __import__("hashlib").sha256(b"page body").hexdigest()
+    assert (tmp_path / "snapshots" / f"{sha}.txt").read_text() == "page body"
+
+
+def test_backfill_fetches_each_url_once_and_skips_unreachable(tmp_path):
+    audit = {"items": [
+        {"claim_span": "C1", "url": "https://example.org/a", "verdict": "CONFIRMED", "http_status": None},
+        {"claim_span": "C2", "url": "https://example.org/a", "verdict": "WEAKENED", "http_status": None},
+        {"claim_span": "C1", "url": "https://example.org/b", "verdict": "UNREACHABLE"},
+    ]}
+    calls = []
+    dr.backfill_snapshots(audit, tmp_path, lambda u: calls.append(u) or (200, "body"))
+    assert calls == ["https://example.org/a"]
+    assert audit["items"][0]["content_sha"] == audit["items"][1]["content_sha"]
+    assert "content_sha" not in audit["items"][2]
+    again = []
+    dr.backfill_snapshots(audit, tmp_path, lambda u: again.append(u) or (200, "body"))
+    assert again == []
+
+
+def test_sink_posts_consulted_sources_and_copies_snapshots_to_the_vault(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    run["consulted_sources"] = [{"url": "https://example.org/unused", "title": "U", "extra": 1}]
+    note_dir = tmp_path / "vault" / "research" / "research"
+    note_dir.mkdir(parents=True)
+    (note_dir / f"{run['run_id']}.md").write_text("note")
+    sent = []
+    dr.sink_hearth(run, rdir, "c", "research", post=lambda p, b: sent.append(b) or {},
+                   vault_root=tmp_path / "vault", fetch=lambda u: (200, f"text of {u}"))
+    body = sent[0]
+    assert body["consulted_sources"] == [{"url": "https://example.org/unused", "title": "U"}]
+    shas = {s["content_sha"] for c in body["claims"] for s in c["sources"] if s["verdict"] != "UNREACHABLE"}
+    assert shas and all((note_dir / "snapshots" / f"{h}.txt").is_file() for h in shas)
+    unreachable = body["claims"][0]["sources"][1]
+    assert unreachable["content_sha"] is None
+
+
+def test_report_js_reads_both_source_lists():
+    assert ".unused-sources" in dr.UNUSED_SOURCES_SELECTOR
+    js = dr.REPORT_JS % ("[]", '"u"', '"x"')
+    assert "consulted:items(unusedSel)" in js
