@@ -1405,3 +1405,157 @@ def test_login_and_dark_tab_failures_are_not_retried(tmp_path):
         eng.start(Q)
     assert e.value.code == dr.EXIT_LOGIN
     assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1
+
+
+# ---------------------------------------------------------------- hearth sink (synthetic fixtures)
+
+def _audited_run(tmp_path):
+    rdir = tmp_path / "20260101T000000Z-aaaa"
+    rdir.mkdir()
+    run = {"run_id": rdir.name, "status": "completed"}
+    items = [
+        {"claim_span": "Claim one holds.", "url": "https://example.org/a", "title": "A", "fetched_at": "2026-01-01T00:00:01Z",
+         "http_status": 200, "verdict": "CONFIRMED", "reason": "page says so"},
+        {"claim_span": "Claim one holds.", "url": "https://example.org/b", "title": "B", "fetched_at": None,
+         "http_status": None, "verdict": "UNREACHABLE", "reason": "timeout"},
+        {"claim_span": "Claim two.", "url": "https://example.org/a", "title": "A", "fetched_at": "2026-01-01T00:00:01Z",
+         "http_status": 200, "verdict": "REFUTED", "reason": "page says otherwise"},
+    ]
+    (rdir / "audit.json").write_text(json.dumps({"run_id": run["run_id"], "audited_at": "2026-01-01T00:01:00Z",
+                                                  "judge_cmd": "judge", "items": items, "summary": {}}))
+    return run, rdir
+
+
+def test_claims_group_by_sentence_and_keep_every_source():
+    items = [{"claim_span": "C1", "url": "u1", "verdict": "CONFIRMED", "reason": "r1"},
+             {"claim_span": "C1", "url": "u2", "verdict": "REFUTED", "reason": "r2"},
+             {"claim_span": "C2", "url": "u1", "verdict": "WEAKENED", "reason": "r3"}]
+    claims = dr.claims_from_audit({"items": items})
+    assert [c["text"] for c in claims] == ["C1", "C2"]
+    assert [s["url"] for s in claims[0]["sources"]] == ["u1", "u2"]
+    assert claims[1]["sources"][0]["reason"] == "r3"
+
+
+def test_sink_hearth_writes_sidecar_and_posts_claims(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    sent = []
+    sidecar, res = dr.sink_hearth(run, rdir, "coll-1", "research",
+                                  post=lambda p, b: sent.append((p, b)) or {"ok": 1},
+                                  vault_root=tmp_path / "vault")
+    assert sidecar == rdir / "kb" / f"{run['run_id']}.claims.json"
+    on_disk = json.loads(sidecar.read_text())
+    assert len(on_disk["claims"]) == 2 and on_disk["judge"] == "judge"
+    path, body = sent[0]
+    assert path == "/kb/research/runs" and body["collection_id"] == "coll-1"
+    assert body["claims"] == on_disk["claims"]
+    assert body["claims"][0]["sources"][1]["verdict"] == "UNREACHABLE"
+    assert res == {"ok": 1}
+
+
+def test_sidecar_goes_next_to_the_vault_note_when_it_exists(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    note_dir = tmp_path / "vault" / "research" / "research"
+    note_dir.mkdir(parents=True)
+    (note_dir / f"{run['run_id']}.md").write_text("note")
+    sidecar, _ = dr.sink_hearth(run, rdir, "c", "research", post=lambda p, b: {}, vault_root=tmp_path / "vault")
+    assert sidecar == note_dir / f"{run['run_id']}.claims.json"
+
+
+def test_sink_hearth_refuses_unaudited_and_unfinished_runs(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    (rdir / "audit.json").unlink()
+    with pytest.raises(dr.DrError, match="un-audited"):
+        dr.sink_hearth(run, rdir, "c", "research", post=lambda p, b: {})
+    with pytest.raises(dr.DrError, match="nothing to sink"):
+        dr.sink_hearth(dict(run, status="failed"), rdir, "c", "research", post=lambda p, b: {})
+
+
+def test_hearth_post_sends_the_env_token_and_never_prints_it(monkeypatch, capsys):
+    seen = {}
+
+    class Resp:
+        def read(self):
+            return b'{"landed": {}}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None, context=None):
+        seen["url"], seen["auth"] = req.full_url, req.get_header("Authorization")
+        return Resp()
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("HEARTH_API_TOKEN", "SECRET-TOKEN")
+    monkeypatch.setenv("HEARTH_API_URL", "https://hearth.invalid")
+    assert dr.hearth_post("/kb/research/runs", {}) == {"landed": {}}
+    assert seen["url"] == "https://hearth.invalid/api/kb/research/runs"
+    assert seen["auth"] == "Bearer SECRET-TOKEN"
+    out = capsys.readouterr()
+    assert "SECRET-TOKEN" not in out.out + out.err
+
+
+def test_hearth_http_errors_do_not_echo_the_token(monkeypatch):
+    def boom(req, timeout=None, context=None):
+        raise dr.urllib.error.HTTPError(req.full_url, 422, "bad", {}, __import__("io").BytesIO(b'{"error":"verdict"}'))
+
+    monkeypatch.setattr(dr.urllib.request, "urlopen", boom)
+    monkeypatch.setenv("HEARTH_API_TOKEN", "SECRET-TOKEN")
+    monkeypatch.setenv("HEARTH_API_URL", "https://hearth.invalid")
+    with pytest.raises(dr.DrError) as e:
+        dr.hearth_post("/kb/research/runs", {})
+    assert "422" in str(e.value) and "SECRET-TOKEN" not in str(e.value)
+
+
+def test_cli_parses_sink_hearth():
+    a = dr.build_parser().parse_args(["sink", "hearth", "r1", "--collection", "c1"])
+    assert (a.sink, a.run_id, a.collection, a.project) == ("hearth", "r1", "c1", "research")
+
+
+def test_audit_snapshots_the_page_text_by_sha(tmp_path):
+    run = {"run_id": "r1", "citations": [{"claim_span": "C", "url": "https://example.org/a", "title": "A"}]}
+    audit = dr.audit_run(run, tmp_path, lambda c, t: ("CONFIRMED", "ok"), lambda u: (200, "page body"))
+    sha = audit["items"][0]["content_sha"]
+    assert sha == __import__("hashlib").sha256(b"page body").hexdigest()
+    assert (tmp_path / "snapshots" / f"{sha}.txt").read_text() == "page body"
+
+
+def test_backfill_fetches_each_url_once_and_skips_unreachable(tmp_path):
+    audit = {"items": [
+        {"claim_span": "C1", "url": "https://example.org/a", "verdict": "CONFIRMED", "http_status": None},
+        {"claim_span": "C2", "url": "https://example.org/a", "verdict": "WEAKENED", "http_status": None},
+        {"claim_span": "C1", "url": "https://example.org/b", "verdict": "UNREACHABLE"},
+    ]}
+    calls = []
+    dr.backfill_snapshots(audit, tmp_path, lambda u: calls.append(u) or (200, "body"))
+    assert calls == ["https://example.org/a"]
+    assert audit["items"][0]["content_sha"] == audit["items"][1]["content_sha"]
+    assert "content_sha" not in audit["items"][2]
+    again = []
+    dr.backfill_snapshots(audit, tmp_path, lambda u: again.append(u) or (200, "body"))
+    assert again == []
+
+
+def test_sink_posts_consulted_sources_and_copies_snapshots_to_the_vault(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    run["consulted_sources"] = [{"url": "https://example.org/unused", "title": "U", "extra": 1}]
+    note_dir = tmp_path / "vault" / "research" / "research"
+    note_dir.mkdir(parents=True)
+    (note_dir / f"{run['run_id']}.md").write_text("note")
+    sent = []
+    dr.sink_hearth(run, rdir, "c", "research", post=lambda p, b: sent.append(b) or {},
+                   vault_root=tmp_path / "vault", fetch=lambda u: (200, f"text of {u}"))
+    body = sent[0]
+    assert body["consulted_sources"] == [{"url": "https://example.org/unused", "title": "U"}]
+    shas = {s["content_sha"] for c in body["claims"] for s in c["sources"] if s["verdict"] != "UNREACHABLE"}
+    assert shas and all((note_dir / "snapshots" / f"{h}.txt").is_file() for h in shas)
+    unreachable = body["claims"][0]["sources"][1]
+    assert unreachable["content_sha"] is None
+
+
+def test_report_js_reads_both_source_lists():
+    assert ".unused-sources" in dr.UNUSED_SOURCES_SELECTOR
+    js = dr.REPORT_JS % ("[]", '"u"', '"x"')
+    assert "consulted:items(unusedSel)" in js

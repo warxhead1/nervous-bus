@@ -6,6 +6,7 @@ Deep research, claim-level citation audit, kb inbox. Python 3.11 stdlib only.
 dr run "question"            # Gemini Deep Research via gemini.google.com in Orca's browser (engine gemini-web)
 dr audit <run_id>            # fetch each cited URL, judge each claim: CONFIRMED|WEAKENED|REFUTED|UNREACHABLE
 dr sink kb <run_id>          # markdown + frontmatter -> `kb ingest --tier inbox`
+dr sink hearth <run_id> --collection <id>   # claims sidecar + land claims with sources in a Hearth collection
 dr notebook <run_id>         # add the audited report to Gemini Notebook through Orca's browser
 dr cost                      # per-run and cumulative usage
 ```
@@ -36,6 +37,10 @@ Each citation's `claim_span` is the sentence or bullet containing the link (link
 ## kb sink
 
 Frontmatter is validated before the file is written: `category: research`, `source_type: gemini-deep-research`, `source: gemini-web:<conversation-id>` (legacy `gemini-interactions:<id>` runs still validate), `status: inbox`, `confidence <= 0.4`, `needs_human_review: true`, `half_life_days: 90`, `sources [{url, fetched_at, verdict}]`. An un-audited run is refused unless `--allow-unaudited` (sources then carry verdict UNAUDITED). Without `--tier` in `kb ingest --help` the sink refuses, because kb would write the promoted tier. `--render-only` writes the markdown and skips kb.
+
+## Hearth sink
+
+`dr sink hearth <run_id> --collection <id> [--project <vault project>]` groups the audit items by claim sentence, writes `<run_id>.claims.json` next to the vault note (`$KB_VAULT/<project>/research/`, else next to the rendered note in the run dir), and posts the claims to `POST /api/kb/research/runs`. Landing twice adds nothing: Hearth keys a source by its normalised URL and a claim by run plus normalised text. Auth: run it as `hearth-vault exec --prefix <p>/ -- dr sink hearth ...` so `HEARTH_API_TOKEN` reaches it unprinted. With no token it asks a loopback server for a local one. `HEARTH_API_URL` overrides `https://localhost:8421`.
 
 ## Gemini web UI selectors
 

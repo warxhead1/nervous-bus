@@ -9,6 +9,7 @@ from __future__ import annotations
 import abc
 import argparse
 import datetime as dt
+import hashlib
 import html
 import ipaddress
 import json
@@ -180,15 +181,18 @@ REPORT_SELECTORS = ["deep-research-immersive-panel structured-content-container"
                     "deep-research-immersive-panel", "main"]
 # OBSERVED: inline citations are <sup data-turn-source-index=N> (1-based) into this list.
 USED_SOURCES_SELECTOR = ".used-sources browse-web-item a"
+# OBSERVED 2026-11-29 on run fc71 (61 items): the panel's second list, headed "Sources browsed but not used".
+UNUSED_SOURCES_SELECTOR = ".unused-sources browse-web-item a"
 
 # Converts the report DOM to markdown. Inline citation markers become [title](url) links
 # resolved through the "Sources used in the report" list; tables become pipe tables.
-REPORT_JS = """(function(sels,usedSel){
+REPORT_JS = """(function(sels,usedSel,unusedSel){
 var el=null;for(var i=0;i<sels.length&&!el;i++){var all=document.querySelectorAll(sels[i]);if(all.length)el=all[all.length-1];}
 if(!el)return JSON.stringify({markdown:''});
-var used=Array.prototype.map.call(document.querySelectorAll(usedSel),function(a){
+function items(sel){return Array.prototype.map.call(document.querySelectorAll(sel),function(a){
 var parts=a.innerText.split('\\n').map(function(x){return x.trim();}).filter(Boolean);
-return {url:a.href,title:(parts[1]||parts[0]||a.href).replace(/[\\[\\]]/g,'')};});
+return {url:a.href,title:(parts[1]||parts[0]||a.href).replace(/[\\[\\]]/g,'')};});}
+var used=items(usedSel);
 function walk(n){
 if(n.nodeType===3)return n.textContent;
 if(n.nodeType!==1)return '';
@@ -207,8 +211,8 @@ if(t==='tr'){var row='|'+inner+'\\n';if(n.querySelector('th'))row+='|'+Array.pro
 if(t==='table')return '\\n\\n'+inner+'\\n';
 if(t==='a'&&n.href&&/^https?:/.test(n.href)&&!/\\/\\/([a-z0-9-]+\\.)*google\\.com\\//.test(n.href))return '['+inner.trim()+']('+n.href+')';
 return inner;}
-return JSON.stringify({markdown:walk(el).replace(/\\n{3,}/g,'\\n\\n').trim()});
-})(%s,%s)"""
+return JSON.stringify({markdown:walk(el).replace(/\\n{3,}/g,'\\n\\n').trim(),consulted:items(unusedSel)});
+})(%s,%s,%s)"""
 
 SNAP_LINE = re.compile(r'^\s*- (?P<role>[A-Za-z]+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*)$')
 REF = re.compile(r"ref=(e\d+)")
@@ -645,8 +649,9 @@ class GeminiWebEngine(Engine):
                 snap = b.snapshot()
                 running = find_ref(snap, "running")
         if find_ref(snap, "report_done") and not running:
-            raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR))) or "{}")
-            return dict(base, state="completed", markdown=raw.get("markdown", ""))
+            raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR),
+                                                json.dumps(UNUSED_SOURCES_SELECTOR))) or "{}")
+            return dict(base, state="completed", markdown=raw.get("markdown", ""), consulted=raw.get("consulted", []))
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")
         if STARTING_TEXT.search(snap):
@@ -813,7 +818,8 @@ def execute_run(engine, question, cfg, runs_dir, delete_remote=False,
     text, usage, cites = engine.parse(raw) if raw else ("", {}, [])
     run.update(status=st, finished=now_iso(), usage=usage,
                report_md=text if st == "completed" else "",
-               citations=cites if st == "completed" else [])
+               citations=cites if st == "completed" else [],
+               consulted_sources=raw.get("consulted", []) if st == "completed" else [])
     write_json(rdir / "run.json", run)
     if hasattr(engine, "finish"):
         engine.finish()
@@ -974,6 +980,16 @@ def summarize(items):
     return {"claims": claims, "claim_total": len(by_claim), "pairs": pairs, "pair_total": len(items)}
 
 
+def snapshot_text(rdir, text):
+    """Keep the page text the judge saw, keyed by its sha256, so a rotted link can be re-verified later."""
+    sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    p = rdir / "snapshots" / f"{sha}.txt"
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return sha
+
+
 def audit_run(run, rdir, judge, fetch, log=lambda m: None, judge_cmd=""):
     report = rdir / "report.md"
     if report.exists():
@@ -991,6 +1007,8 @@ def audit_run(run, rdir, judge, fetch, log=lambda m: None, judge_cmd=""):
         status, text, fetched_at, err = cache[url]
         item = {"claim_span": c["claim_span"], "url": url, "title": c.get("title", ""),
                 "fetched_at": fetched_at, "http_status": status}
+        if text:
+            item["content_sha"] = snapshot_text(rdir, text)
         if err is not None:
             item.update(verdict="UNREACHABLE", reason=err)
         else:
@@ -1121,6 +1139,110 @@ def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, conf
     return out, p.stdout.strip()
 
 
+# ---------------------------------------------------------------- hearth sink
+
+def claims_from_audit(audit):
+    """Group audit items by claim sentence: [{text, span, sources [{url, title, verdict, reason, fetched_at}]}]."""
+    by_claim = {}
+    for it in audit["items"]:
+        c = by_claim.setdefault(it["claim_span"], {"text": it["claim_span"], "span": it["claim_span"], "sources": []})
+        c["sources"].append({"url": it["url"], "title": it.get("title", ""), "verdict": it["verdict"],
+                             "reason": it.get("reason", ""), "fetched_at": it.get("fetched_at"),
+                             "http_status": it.get("http_status"), "content_sha": it.get("content_sha")})
+    return list(by_claim.values())
+
+
+def vault_dir(project, vault_root=None):
+    root = Path(vault_root or os.environ.get("KB_VAULT") or Path.home() / "knowledge" / "indexed")
+    return root / project / "research"
+
+
+def write_claims_sidecar(run, audit, rdir, project, vault_root=None):
+    """Write <run_id>.claims.json next to the vault note, else next to the rendered note in the run dir."""
+    body = {"run_id": run["run_id"], "audited_at": audit["audited_at"], "judge": audit.get("judge_cmd", ""),
+            "claims": claims_from_audit(audit)}
+    vd = vault_dir(project, vault_root)
+    out_dir = vd if (vd / f"{run['run_id']}.md").is_file() else rdir / "kb"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{run['run_id']}.claims.json"
+    write_json(out, body)
+    return out, body
+
+
+def _hearth_base():
+    return (os.environ.get("HEARTH_API_URL") or "https://localhost:8421").rstrip("/")
+
+
+def hearth_post(path, payload, timeout=60.0):
+    """POST JSON to hearth-api. The bearer token comes from HEARTH_API_TOKEN, which
+    `hearth-vault exec --prefix <p>/ -- dr sink hearth ...` injects; it is never printed.
+    Without one, a loopback server issues a local token."""
+    import ssl
+    base = _hearth_base()
+    host = urllib.parse.urlparse(base).hostname or ""
+    ctx = None
+    if base.startswith("https://") and host in ("localhost", "127.0.0.1", "::1"):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+    def call(url, body, token=None):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json"})
+        if token:
+            req.add_header("authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise DrError(f"hearth {path}: HTTP {e.code} {e.read()[:200].decode('utf-8', 'replace')}")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise DrError(f"hearth {path}: {type(e).__name__}")
+    token = (os.environ.get("HEARTH_API_TOKEN") or "").strip()
+    if not token and host in ("localhost", "127.0.0.1", "::1"):
+        token = call(base + "/api/auth/local-token", {"subject": "dr-sink-hearth"}).get("access_token", "")
+    return call(base + "/api" + path, payload, token or None)
+
+
+def backfill_snapshots(audit, rdir, fetch, log=lambda m: None):
+    """Audits written before snapshots existed: fetch each URL once, keep its text. Failures stay unsnapshotted."""
+    pages = {}
+    for it in audit["items"]:
+        if it.get("content_sha") or it["verdict"] == "UNREACHABLE":
+            continue
+        if it["url"] not in pages:
+            try:
+                pages[it["url"]] = fetch(it["url"])
+            except DrError as e:
+                log(f"snapshot skipped {it['url']}: {e}")
+                pages[it["url"]] = (None, None)
+        status, text = pages[it["url"]]
+        if text:
+            it["content_sha"] = snapshot_text(rdir, text)
+            it["http_status"] = it.get("http_status") or status
+    return audit
+
+
+def sink_hearth(run, rdir, collection_id, project, post=hearth_post, vault_root=None, fetch=None):
+    if run["status"] != "completed":
+        raise DrError(f"run is {run['status']}, nothing to sink")
+    ap = rdir / "audit.json"
+    if not ap.is_file():
+        raise DrError(f"run {run['run_id']} is un-audited; run `dr audit` first")
+    audit = json.loads(ap.read_text())
+    if fetch is not None:
+        backfill_snapshots(audit, rdir, fetch)
+        write_json(ap, audit)
+    sidecar, body = write_claims_sidecar(run, audit, rdir, project, vault_root)
+    if sidecar.parent != rdir / "kb" and (rdir / "snapshots").is_dir():
+        shutil.copytree(rdir / "snapshots", sidecar.parent / "snapshots", dirs_exist_ok=True)
+    consulted = [{"url": c["url"], "title": c.get("title", "")} for c in run.get("consulted_sources", [])]
+    res = post("/kb/research/runs", {"run_id": run["run_id"], "collection_id": collection_id,
+                                     "judge": body["judge"], "claims": body["claims"],
+                                     "consulted_sources": consulted})
+    return sidecar, res
+
+
 # ---------------------------------------------------------------- notebook
 
 def notebook_import(run, rdir, runner, notebook_id=None, sleep=time.sleep, clock=time.monotonic,
@@ -1242,6 +1364,10 @@ def build_parser():
     kk.add_argument("--project", default="research")
     kk.add_argument("--allow-unaudited", action="store_true")
     kk.add_argument("--render-only", action="store_true", help="write the markdown, do not call kb")
+    kh = ks.add_parser("hearth", help="write the claims sidecar and land the claims in a Hearth collection")
+    kh.add_argument("run_id")
+    kh.add_argument("--collection", required=True, help="Hearth collection id")
+    kh.add_argument("--project", default="research", help="vault project that holds the run's note")
     n = sub.add_parser("notebook", help="add an audited run to Gemini Notebook through Orca's browser")
     n.add_argument("run_id")
     n.add_argument("--notebook-id", help="existing notebook id; default creates a new notebook")
@@ -1306,6 +1432,13 @@ def main(argv=None, runner=None, lint=outbound_terms):
             run, rdir = load_run(runs_dir, args.run_id)
             out, res = sink_kb(run, rdir, args.project, args.allow_unaudited, cfg["kb_bin"], args.render_only)
             print(json.dumps({"file": str(out), "kb": res}))
+            return EXIT_OK
+        if args.cmd == "sink" and args.sink == "hearth":
+            run, rdir = load_run(runs_dir, args.run_id)
+            def fetch(u):
+                return fetch_page(u, float(cfg["fetch_timeout"]), int(cfg["fetch_max_bytes"]))
+            out, res = sink_hearth(run, rdir, args.collection, args.project, fetch=fetch)
+            print(json.dumps({"sidecar": str(out), "hearth": res}))
             return EXIT_OK
         if args.cmd == "notebook":
             run, rdir = load_run(runs_dir, args.run_id)
