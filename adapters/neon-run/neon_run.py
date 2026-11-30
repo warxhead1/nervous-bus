@@ -291,6 +291,48 @@ def _emit(data: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+GROUND_BUDGET = 4000
+GROUND_TIMEOUT_S = 45
+
+
+def _spec_topic(text: str, fallback: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("#"):
+            return line.lstrip("#").strip() or fallback
+    return fallback
+
+
+def ground_spec(spec_path: str, project: str) -> str:
+    """Append a `kb brief` section (vault hits plus codegraph symbols) to a copy of the spec.
+
+    Returns the path the worker should read. Any failure returns the original spec:
+    grounding is an aid, never a reason a lane fails to start.
+    """
+    kb = shlex.split(os.environ.get("NEON_KB_CMD", "kb"))
+    text = Path(spec_path).read_text(encoding="utf-8")
+    topic = _spec_topic(text, project)
+    try:
+        out = subprocess.run(
+            [*kb, "brief", "--project", project, topic, "--budget-bytes", str(GROUND_BUDGET)],
+            capture_output=True, text=True, timeout=GROUND_TIMEOUT_S, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stderr.write(f"neon-run: grounding skipped ({exc.__class__.__name__})\n")
+        return spec_path
+    brief = out.stdout.strip()
+    if out.returncode != 0 or not brief:
+        sys.stderr.write(f"neon-run: grounding skipped (kb brief exit {out.returncode})\n")
+        return spec_path
+    grounded = Path(spec_path).with_suffix(".grounded.md")
+    grounded.write_text(
+        f"{text.rstrip()}\n\n## Grounding (added by neon-run from `kb brief`)\n\n"
+        "Paths in this section refer to the shared checkout, not your worktree.\n\n"
+        f"{brief}\n",
+        encoding="utf-8",
+    )
+    return str(grounded)
+
+
 def cmd_start(ns: argparse.Namespace) -> int:
     repo_path = os.path.realpath(ns.repo)
     if not os.path.isdir(repo_path):
@@ -301,6 +343,8 @@ def cmd_start(ns: argparse.Namespace) -> int:
         raise UsageError(f"spec file does not exist: {ns.spec}")
 
     name = ns.name.strip() if ns.name else _sanitize_name(Path(spec_path).stem)
+    if not ns.no_ground:
+        spec_path = ground_spec(spec_path, Path(repo_path).name)
     if not name:
         raise UsageError("worker name must not be empty")
     objective = ns.objective.strip() if ns.objective else f"neon-run: {name}"
@@ -606,6 +650,7 @@ def build_parser() -> _NeonArgParser:
     p_start.add_argument("--spec", required=True, help="Path to the worker spec file")
     p_start.add_argument("--base", default=DEFAULT_BASE, help=f"Base branch ref (default: {DEFAULT_BASE})")
     p_start.add_argument("--name", default=None, help="Worker/worktree name (default: derived from spec)")
+    p_start.add_argument("--no-ground", action="store_true", help="Do not append the kb brief grounding section")
     p_start.add_argument("--model", default=DEFAULT_MODEL, help=f"Model ID (default: {DEFAULT_MODEL})")
     p_start.add_argument("--agent", default=DEFAULT_AGENT, help=f"Agent name (default: {DEFAULT_AGENT})")
     p_start.add_argument("--objective", default=None, help="Run objective text")

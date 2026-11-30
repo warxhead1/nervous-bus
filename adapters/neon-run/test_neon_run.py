@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import os
 import stat
 import subprocess
@@ -99,6 +100,7 @@ def _write_fake_orca(
     env["FAKE_ORCA_STATE"] = str(state_path)
     env["FAKE_ORCA_LOG"] = str(log_path)
     env.pop("ORCA_CLI_COMMAND", None)
+    env["NEON_KB_CMD"] = str(tmp_path / "no-such-kb")
     return orca_path, log_path, env
 
 
@@ -572,3 +574,35 @@ def test_bad_timeout_exits_2(tmp_path: Path) -> None:
     proc = _run_cli(["wait", "run_bad", "--timeout", "not-a-duration"], env)
     assert proc.returncode == 2
     assert "usage" in proc.stderr.lower()
+
+
+def _fake_kb(tmp_path: Path, body: str, code: int = 0) -> Path:
+    kb = tmp_path / "fake-kb"
+    kb.write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path}/kb-args\nprintf '%s' {shlex.quote(body)}\nexit {code}\n", encoding="utf-8")
+    kb.chmod(0o755)
+    return kb
+
+
+def test_ground_spec_appends_kb_brief(tmp_path: Path, monkeypatch) -> None:
+    import neon_run
+    spec = tmp_path / "lane.md"
+    spec.write_text("# Fix the relay\nDo it.\n", encoding="utf-8")
+    monkeypatch.setenv("NEON_KB_CMD", str(_fake_kb(tmp_path, "## Code Grounding (codegraph)\n- relay_defer.rs:38 parse_prompt")))
+    out = neon_run.ground_spec(str(spec), "hearth")
+    assert out.endswith("lane.grounded.md")
+    text = Path(out).read_text(encoding="utf-8")
+    assert text.startswith("# Fix the relay\nDo it.")
+    assert "relay_defer.rs:38 parse_prompt" in text
+    assert (tmp_path / "kb-args").read_text().split()[:4] == ["brief", "--project", "hearth", "Fix"]
+    assert spec.read_text(encoding="utf-8") == "# Fix the relay\nDo it.\n"
+
+
+def test_ground_spec_failure_keeps_original(tmp_path: Path, monkeypatch) -> None:
+    import neon_run
+    spec = tmp_path / "lane.md"
+    spec.write_text("# T\n", encoding="utf-8")
+    monkeypatch.setenv("NEON_KB_CMD", str(_fake_kb(tmp_path, "", code=3)))
+    assert neon_run.ground_spec(str(spec), "hearth") == str(spec)
+    monkeypatch.setenv("NEON_KB_CMD", str(tmp_path / "missing"))
+    assert neon_run.ground_spec(str(spec), "hearth") == str(spec)
+    assert not (tmp_path / "lane.grounded.md").exists()

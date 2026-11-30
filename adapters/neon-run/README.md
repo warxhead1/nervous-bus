@@ -78,3 +78,11 @@ python3 -m pytest adapters/neon-run -q
 ```
 
 Tests run against a fake `orca` executable placed on `PATH` that records every argv invocation and returns canned JSON. No live Orca runtime is required.
+
+## Grounding
+
+`start` appends a `kb brief --project <repo dir name> "<spec's first heading>"` section to a copy
+of the spec (`<spec>.grounded.md`) and hands that copy to the worker. The section holds vault hits
+plus, for a repo listed under `codegraph.repos` in `~/.config/kb/config.yaml`, codegraph symbols with
+`file:line` and impact. If kb fails or prints nothing, the original spec goes out unchanged.
+`--no-ground` skips it. `NEON_KB_CMD` overrides the kb command.
