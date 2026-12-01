@@ -226,6 +226,10 @@ def cmd_collect(a) -> int:
     ignored = {ln.split("#", 1)[0].strip() for ln in ignore_file.read_text().splitlines()} if ignore_file.exists() else set()
     ignored.discard("")
     repos = [r for r in repos if r["name"] not in ignored]
+    if not a.include_forks:  # other people's work is not a venture; a detached copy goes in ignore.txt
+        forks = {r["name"] for r in repos if r.get("isFork")}
+        ignored |= forks
+        repos = [r for r in repos if r["name"] not in forks]
     only = set(filter(None, (a.only or "").split(",")))
     failed: list[dict] = []
     for name, path in local_specs.items():
@@ -355,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--owner", default=os.environ.get("REPO_INVENTORY_OWNER", "warxhead1"))
     c.add_argument("--only")
     c.add_argument("--no-fetch", action="store_true")
+    c.add_argument("--include-forks", action="store_true", help="also map repos GitHub marks as forks")
     c.add_argument("--forget", action="append", metavar="NAME", help="stop collecting a saved --local repo")
     c.add_argument("--local", action="append", metavar="NAME=PATH",
                    help="add or override a repo from a local git dir (repeatable)")

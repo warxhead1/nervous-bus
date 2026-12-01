@@ -142,3 +142,14 @@ def test_detached_head_local_repo_still_collects(ri, tmp_path):
     assert ri.main(["collect", "--local", f"detached={repo}"]) == 0
     facts = json.loads((ri.HOME / "facts" / "detached.json").read_text())
     assert facts["default_branch"] == "main" and facts["commits_total"] == 1
+
+
+def test_github_forks_are_skipped_and_their_cards_dropped(ri, tmp_path, monkeypatch):
+    (ri.HOME / "facts").mkdir(parents=True)
+    (ri.HOME / "cards").mkdir()
+    (ri.HOME / "facts" / "upstreamcopy.json").write_text(json.dumps({"owner": "me"}))
+    (ri.HOME / "cards" / "upstreamcopy.md").write_text("---\nsha: abc1234\n---\n")
+    monkeypatch.setattr(ri, "list_repos", lambda owner: [{"name": "upstreamcopy", "isFork": True, "pushedAt": "2026-01-01"}])
+    assert ri.main(["collect", "--owner", "me"]) == 0
+    assert not (ri.HOME / "facts" / "upstreamcopy.json").exists()
+    assert not (ri.HOME / "cards" / "upstreamcopy.md").exists()
