@@ -4,7 +4,7 @@ Generated index of every channel schema in `schemas/*.json`, clustered by domain
 
 Discover from the CLI: `nervous schemas --cluster <name>` filters to one cluster, `nervous schemas --search <keyword>` does a substring match.
 
-**404 channels** across 5 clusters.
+**405 channels** across 5 clusters.
 
 | Cluster | Channels | Scope |
 | --- | --: | --- |
@@ -12,7 +12,7 @@ Discover from the CLI: `nervous schemas --cluster <name>` filters to one cluster
 | [Autobench](#autobench) | 54 | autobench.* evolution loop (case/judge/improver/budget/...) |
 | [Hearth](#hearth) | 55 | hearth-loom PR pipeline, bead lifecycle, loom executions |
 | [Tengine](#tengine) | 42 | tengine shadergen + silo session telemetry |
-| [Cross-cutting](#cross-cutting) | 226 | bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast |
+| [Cross-cutting](#cross-cutting) | 227 | bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast |
 
 ## Session Lifecycle
 
@@ -435,6 +435,7 @@ _bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast_
 | `loomie.bead.checkpoint.v1` | loomie.bead.checkpoint v1 |
 | `market-ops.growth.experiment.v1` | market-ops growth experiment state change |
 | `market-ops.growth.report.v1` | market-ops growth report |
+| `market-ops.growth.stage.v1` | market-ops growth venture stage change |
 | `market-ops.knowledge.imported.v1` | market-ops knowledge imported |
 | `market-ops.position.drifted.v1` | market-ops position drifted |
 | `market-ops.radar.scored.v1` | market-ops radar scored |
