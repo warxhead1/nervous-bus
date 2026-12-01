@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -478,6 +479,14 @@ class _FakeHearth:
                 if parent.hang_s:
                     time.sleep(parent.hang_s)
                 parent.requests.append(("GET", self.path, {}))
+                single = self.path.split("?", 1)[0].removeprefix("/api/decisions/")
+                if self.path.startswith("/api/decisions/") and single:
+                    row = parent.decisions.get(urllib.parse.unquote(single))
+                    if row is None:
+                        self._send(404, {"error": "not found"})
+                    else:
+                        self._send(200, row)
+                    return
                 if self.path.startswith("/api/decisions"):
                     rows = list(parent.decisions.values())
                     if "status=pending" in self.path:
@@ -639,6 +648,37 @@ class FakeHearthDecisions(unittest.TestCase):
             self.assertFalse(srv.decisions["ny-s1"].get("parts"))
             self.assertEqual(srv.decisions["ny-s1"]["title"], "reopen check")
             self.assertEqual(srv.decisions["ny-s1"]["context"], "New ask.")
+
+    def test_items_that_only_point_at_pending_decisions_post_no_errand(self):
+        srv = _FakeHearth()
+        self.addCleanup(srv.close)
+        for did in ("growth-gap-aaa111", "growth-gap-bbb222"):
+            srv.decisions[did] = {"decision_id": did, "kind": "choice", "status": "pending"}
+        srv.decisions["growth-gap-done"] = {"decision_id": "growth-gap-done", "kind": "choice",
+                                            "status": "answered"}
+        with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": ""}):
+            # Every item points at pending decisions: no ny- card at all.
+            self._run_hook("p1", "Done.\n\n**Needs you:**\n- Answer `growth-gap-aaa111` and `growth-gap-bbb222`.")
+            self.assertNotIn("ny-p1", srv.decisions)
+            # A real ask survives beside a pointer; only it reaches the card.
+            self._run_hook("p2", "Done.\n\n**Needs you:**\n- Answer `growth-gap-aaa111`.\n- Mint the token")
+            self.assertEqual(srv.decisions["ny-p2"]["title"], "Mint the token")
+            # A settled or unknown id keeps the item: the pointer has nothing to point at.
+            self._run_hook("p3", "Done.\n\n**Needs you:**\n- Answer `growth-gap-done`.")
+            self.assertIn("ny-p3", srv.decisions)
+            self._run_hook("p4", "Done.\n\n**Needs you:**\n- Merge branch `growth-state` by hand.")
+            self.assertIn("ny-p4", srv.decisions)
+
+    def test_pointer_item_kept_when_hearth_is_down(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        dead_port = sock.getsockname()[1]
+        sock.close()
+        client = ny._HearthClient(timeout=0.2, total_budget=0.2)
+        with mock.patch.dict(os.environ, {"HEARTH_API_URL": f"http://127.0.0.1:{dead_port}",
+                                          "HEARTH_API_TOKEN": "tok"}):
+            items = ["Answer `growth-gap-aaa111`."]
+            self.assertEqual(ny.drop_pointer_items(items, client), items)
 
     def test_offline_cache_and_replay_on_next_successful_run(self):
         # Allocate a closed port so Hearth is unreachable
