@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/market-ops.growth.report.v1.json",
+  "title": "market-ops growth report",
+  "description": "Emitted by market-ops `market-intel growth report` once per scoreboard run. Counts only; the Markdown scoreboard lives in market-ops and the kb vault.",
+  "type": "object",
+  "required": ["generated_at", "experiments"],
+  "additionalProperties": false,
+  "properties": {
+    "generated_at": { "type": "string", "format": "date-time" },
+    "report_path": { "type": "string", "maxLength": 256 },
+    "experiments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proposed": { "type": "integer", "minimum": 0 },
+        "awaiting_approval": { "type": "integer", "minimum": 0 },
+        "live": { "type": "integer", "minimum": 0 },
+        "concluded": { "type": "integer", "minimum": 0 },
+        "killed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "win": { "type": "integer", "minimum": 0 },
+        "loss": { "type": "integer", "minimum": 0 },
+        "inconclusive": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "top_channels": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["channel", "posterior_mean"],
+        "additionalProperties": false,
+        "properties": {
+          "channel": { "type": "string", "maxLength": 96 },
+          "posterior_mean": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    }
+  }
+}

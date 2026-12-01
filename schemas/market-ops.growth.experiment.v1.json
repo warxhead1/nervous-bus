@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/market-ops.growth.experiment.v1.json",
+  "title": "market-ops growth experiment state change",
+  "description": "Emitted by market-ops `market-intel growth` on every experiment state change (proposed, drafted, awaiting_approval, approved, live, measuring, concluded, killed). Correlation key is `experiment_id`. Copy and post bodies are never carried; consumers read the experiment file in market-ops.",
+  "type": "object",
+  "required": ["experiment_id", "venture", "channel", "from", "to"],
+  "additionalProperties": false,
+  "properties": {
+    "experiment_id": { "type": "string", "maxLength": 160, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "venture": { "type": "string", "maxLength": 64 },
+    "channel": { "type": "string", "maxLength": 96 },
+    "from": { "$ref": "#/$defs/state" },
+    "to": { "$ref": "#/$defs/state" },
+    "note": { "type": "string", "maxLength": 512 },
+    "decision_id": { "type": "string", "maxLength": 128 },
+    "metric": { "type": "string", "maxLength": 64 },
+    "threshold": { "type": "number" },
+    "latest_value": { "type": "number" },
+    "outcome": { "type": "string", "enum": ["WIN", "LOSS", "INCONCLUSIVE"] }
+  },
+  "$defs": {
+    "state": {
+      "type": "string",
+      "enum": ["", "proposed", "drafted", "awaiting_approval", "approved", "live", "measuring", "concluded", "killed"]
+    }
+  }
+}
