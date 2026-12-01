@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/market-ops.growth.stage.v1.json",
+  "title": "market-ops growth venture stage change",
+  "description": "Emitted by market-ops `market-intel growth next` when a venture moves on the readiness ladder (idea, prototype, demo, sellable, earning, growing). Promotion to sellable or above happens only on an owner decision, whose id is carried. Correlation key is `venture`.",
+  "type": "object",
+  "required": ["venture", "from", "to"],
+  "additionalProperties": false,
+  "properties": {
+    "venture": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "from": { "$ref": "#/$defs/level" },
+    "to": { "$ref": "#/$defs/level" },
+    "reason": { "type": "string", "maxLength": 512 },
+    "decision_id": { "type": "string", "maxLength": 128 },
+    "gaps_closed": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "level": { "type": "string", "enum": ["idea", "prototype", "demo", "sellable", "earning", "growing"] }
+  }
+}
