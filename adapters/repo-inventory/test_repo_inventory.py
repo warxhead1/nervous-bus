@@ -47,6 +47,13 @@ def test_collect_stale_digest_cycle(ri, tmp_path, capsys):
     assert ri.stale_cards() == []
 
     card.write_text("---\nrepo: widget\nsha: deadbeef0000\n---\nold\n")
+    assert [s["reason"] for s in ri.stale_cards()] == ["bad_sha"]
+
+    (repo / "more.go").write_text("package main\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two"], check=True)
+    card.write_text(f"---\nrepo: widget\nsha: \"{facts['head'][:12].upper()}\"\n---\nold\n")
+    assert ri.main(["collect"]) == 0  # the --local repo is remembered
     assert [s["reason"] for s in ri.stale_cards()] == ["moved"]
 
     (ri.HOME / "RANKING.md").write_text("# Top 10\nwidget first\n")
@@ -67,3 +74,25 @@ def test_empty_repo_is_reported_not_failed(ri, tmp_path, monkeypatch, capsys):
     assert ri.main(["collect"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["empty"] == ["blank"] and out["failed"] == []
+
+
+def test_odd_bytes_and_paths_do_not_break_collect(ri, tmp_path):
+    repo = make_repo(tmp_path / "odd")
+    (repo / "README.md").write_bytes(b"# Caf\xe9\n")
+    (repo / "caf\u00e9").mkdir()
+    (repo / "caf\u00e9" / "pricing.html").write_text("x")
+    (repo / "\u00fcber.go").write_text("package main\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "odd"], check=True)
+    assert ri.main(["collect", "--local", f"odd={repo}"]) == 0
+    facts = json.loads((ri.HOME / "facts" / "odd.json").read_text())
+    assert facts["readme_head"].startswith("# Caf")
+    assert facts["languages"]["Go"] == 2
+    assert "caf\u00e9/pricing.html" in facts["signals"]["billing"]
+
+
+def test_full_collect_drops_facts_for_repos_that_are_gone(ri, tmp_path):
+    (ri.HOME / "facts").mkdir(parents=True)
+    (ri.HOME / "facts" / "renamed-away.json").write_text("{}")
+    assert ri.main(["collect"]) == 0
+    assert not (ri.HOME / "facts" / "renamed-away.json").exists()

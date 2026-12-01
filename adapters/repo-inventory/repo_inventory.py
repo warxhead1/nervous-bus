@@ -55,7 +55,8 @@ EXT_LANG = {
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600)
+    r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
+                       capture_output=True, text=True, errors="replace", timeout=600)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} in {repo}: {r.stderr.strip()[:300]}")
     return r.stdout
@@ -78,7 +79,17 @@ def mirror(owner: str, name: str, fetch: bool) -> Path:
                         "--bare", "--filter=blob:none", "--quiet"], check=True, timeout=1800)
     elif fetch:
         git(path, "fetch", "--quiet", "--prune", "origin", "+refs/heads/*:refs/heads/*")
+        (path / "repo-inventory-fetched").touch()
     return path
+
+
+def mirror_fetched(repo: Path) -> str | None:
+    """When this mirror last matched its remote: last fetch, else the clone."""
+    for marker in ("repo-inventory-fetched", "packed-refs", "HEAD"):
+        if (repo / marker).exists():
+            ts = (repo / marker).stat().st_mtime
+            return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
 
 
 def find_local_checkouts(name: str) -> list[str]:
@@ -137,13 +148,14 @@ class EmptyRepo(Exception):
 def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
     name = meta["name"]
     repo = Path(meta["_path"]) if "_path" in meta else mirror(owner, name, fetch)
-    ref = (meta.get("defaultBranchRef") or {}).get("name") or "main"
+    branch = (meta.get("defaultBranchRef") or {}).get("name") or "main"
+    ref, degraded = f"refs/heads/{branch}", False
     if not git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).strip():
-        ref = "HEAD"
+        ref, degraded = "HEAD", True
         if not git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).strip():
             raise EmptyRepo(name)
     head = git(repo, "rev-parse", ref).strip()
-    paths = git(repo, "ls-tree", "-r", "--name-only", ref).splitlines()
+    paths = [p for p in git(repo, "ls-tree", "-r", "-z", "--name-only", ref).split("\0") if p]
     now = dt.datetime.now(dt.timezone.utc)
 
     def count_since(days: int) -> int:
@@ -165,7 +177,9 @@ def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
         "disk_kb": meta["diskUsage"],
         "created": meta["createdAt"][:10],
         "pushed": meta["pushedAt"][:10],
-        "default_branch": ref,
+        "default_branch": branch,
+        "degraded": degraded,  # default branch missing from the mirror; facts describe its HEAD
+        "mirror_fetched": mirror_fetched(repo),
         "head": head,
         "head_date": git(repo, "log", "-1", "--format=%cs", ref).strip(),
         "first_commit": git(repo, "log", "--reverse", "--format=%cs", ref).split("\n", 1)[0],
@@ -186,12 +200,19 @@ def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
 
 def cmd_collect(a) -> int:
     repos = list_repos(a.owner)
-    only = set(filter(None, (a.only or "").split(",")))
-    if only:
-        repos = [r for r in repos if r["name"] in only]
+    locals_file = HOME / "locals.json"
+    local_specs = json.loads(locals_file.read_text()) if locals_file.exists() else {}
     for spec in a.local or []:
         name, _, path = spec.partition("=")
-        repos = [r for r in repos if r["name"] != name] + [local_meta(name, Path(path).expanduser())]
+        local_specs[name] = str(Path(path).expanduser())
+    HOME.mkdir(parents=True, exist_ok=True)
+    locals_file.write_text(json.dumps(local_specs, indent=2))
+    only = set(filter(None, (a.only or "").split(",")))
+    for name, path in local_specs.items():
+        if not only or name in only or any(s.startswith(f"{name}=") for s in a.local or []):
+            repos = [r for r in repos if r["name"] != name] + [local_meta(name, Path(path))]
+    if only:
+        repos = [r for r in repos if r["name"] in only or "_path" in r]
     (HOME / "facts").mkdir(parents=True, exist_ok=True)
     index, failed, empty = [], [], []
     for meta in sorted(repos, key=lambda r: r["pushedAt"], reverse=True):
@@ -200,22 +221,44 @@ def cmd_collect(a) -> int:
         except EmptyRepo:
             empty.append(meta["name"])
             continue
-        except (RuntimeError, subprocess.SubprocessError) as e:
+        except (RuntimeError, subprocess.SubprocessError, UnicodeError, ValueError) as e:
             failed.append({"repo": meta["name"], "error": str(e)[:300]})
+            old = HOME / "facts" / f"{meta['name']}.json"
+            if old.exists():  # keep the last good facts, but say they are not current
+                f = json.loads(old.read_text())
+                f["collect_error"] = str(e)[:300]
+                old.write_text(json.dumps(f, indent=2))
             continue
         (HOME / "facts" / f"{f['repo']}.json").write_text(json.dumps(f, indent=2))
         index.append({k: f[k] for k in ("repo", "pushed", "commits_30d", "commits_90d", "commits_total",
                                         "tracked_files", "fork", "private", "head")})
     if not only:
         (HOME / "index.json").write_text(json.dumps(index, indent=2))
+        keep = {r["repo"] for r in index} | {f["repo"] for f in failed}
+        for fp in (HOME / "facts").glob("*.json"):
+            if fp.stem not in keep:  # deleted, renamed, or now empty upstream
+                fp.unlink()
     json.dump({"collected": len(index), "empty": empty, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
     print()
     return 1 if failed else 0
 
 
 def card_sha(card: Path) -> str | None:
-    m = re.search(r"^sha:\s*([0-9a-f]{7,40})\s*$", card.read_text(), re.M)
-    return m.group(1) if m else None
+    m = re.search(r"""^sha:\s*["']?([0-9a-fA-F]{4,40})["']?\s*$""", card.read_text(), re.M)
+    return m.group(1).lower() if m else None
+
+
+def card_state(f: dict, card: Path) -> str | None:
+    """None when the card matches HEAD, else why it needs a rewrite."""
+    if not card.exists():
+        return "missing"
+    sha = card_sha(card)
+    if sha is None:
+        return "bad_sha"
+    resolved = git(Path(f["mirror"]), "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False).strip()
+    if not resolved:
+        return "bad_sha"
+    return None if resolved == f["head"] else "moved"
 
 
 def stale_cards() -> list[dict]:
@@ -223,10 +266,12 @@ def stale_cards() -> list[dict]:
     for fp in sorted((HOME / "facts").glob("*.json")):
         f = json.loads(fp.read_text())
         card = HOME / "cards" / f"{f['repo']}.md"
-        sha = card_sha(card) if card.exists() else None
-        if sha is None or not f["head"].startswith(sha):
-            out.append({"repo": f["repo"], "card_sha": sha, "head": f["head"][:12],
-                        "reason": "missing" if not card.exists() else "moved"})
+        reason = card_state(f, card)
+        if f.get("collect_error"):
+            reason = reason or "facts_not_current"
+        if reason:
+            out.append({"repo": f["repo"], "card_sha": card_sha(card) if card.exists() else None,
+                        "head": f["head"][:12], "reason": reason})
     return out
 
 

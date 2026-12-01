@@ -7,7 +7,7 @@ description: Keeps a regenerable map of every repo an owner has, for venture and
 
 ```bash
 repo-inventory collect                          # all repos of $REPO_INVENTORY_OWNER (default warxhead1)
-repo-inventory collect --only biz-worthy,kiln   # refresh a few
+repo-inventory collect --only repo-a,repo-b     # refresh a few
 repo-inventory collect --local name=/path/repo  # a repo with no GitHub remote
 repo-inventory stale                            # cards to rewrite: missing or older than HEAD
 repo-inventory digest --max-bytes 2000000       # facts table + all cards -> digest.md
