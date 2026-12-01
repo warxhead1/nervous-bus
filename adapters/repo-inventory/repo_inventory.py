@@ -130,12 +130,18 @@ def local_meta(name: str, path: Path) -> dict:
             "_path": str(path)}
 
 
+class EmptyRepo(Exception):
+    """The repo has no commits, so there is nothing to describe."""
+
+
 def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
     name = meta["name"]
     repo = Path(meta["_path"]) if "_path" in meta else mirror(owner, name, fetch)
     ref = (meta.get("defaultBranchRef") or {}).get("name") or "main"
     if not git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).strip():
         ref = "HEAD"
+        if not git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).strip():
+            raise EmptyRepo(name)
     head = git(repo, "rev-parse", ref).strip()
     paths = git(repo, "ls-tree", "-r", "--name-only", ref).splitlines()
     now = dt.datetime.now(dt.timezone.utc)
@@ -187,10 +193,13 @@ def cmd_collect(a) -> int:
         name, _, path = spec.partition("=")
         repos = [r for r in repos if r["name"] != name] + [local_meta(name, Path(path).expanduser())]
     (HOME / "facts").mkdir(parents=True, exist_ok=True)
-    index, failed = [], []
+    index, failed, empty = [], [], []
     for meta in sorted(repos, key=lambda r: r["pushedAt"], reverse=True):
         try:
             f = facts_for(a.owner, meta, fetch=not a.no_fetch)
+        except EmptyRepo:
+            empty.append(meta["name"])
+            continue
         except (RuntimeError, subprocess.SubprocessError) as e:
             failed.append({"repo": meta["name"], "error": str(e)[:300]})
             continue
@@ -199,7 +208,7 @@ def cmd_collect(a) -> int:
                                         "tracked_files", "fork", "private", "head")})
     if not only:
         (HOME / "index.json").write_text(json.dumps(index, indent=2))
-    json.dump({"collected": len(index), "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
+    json.dump({"collected": len(index), "empty": empty, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
     print()
     return 1 if failed else 0
 

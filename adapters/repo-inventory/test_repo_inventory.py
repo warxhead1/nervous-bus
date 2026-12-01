@@ -56,3 +56,14 @@ def test_collect_stale_digest_cycle(ri, tmp_path, capsys):
     assert digest.startswith("# Top 10\nwidget first")
     assert "| widget |" in digest
     assert "widget (card older than HEAD)" in digest
+
+
+def test_empty_repo_is_reported_not_failed(ri, tmp_path, monkeypatch, capsys):
+    bare = tmp_path / "blank.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    meta = {"name": "blank", "defaultBranchRef": None, "_path": str(bare), "pushedAt": "2020-01-01T00:00:00Z"}
+    monkeypatch.setattr(ri, "list_repos", lambda owner: [meta])
+    capsys.readouterr()
+    assert ri.main(["collect"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["empty"] == ["blank"] and out["failed"] == []
