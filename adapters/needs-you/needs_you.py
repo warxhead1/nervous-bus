@@ -169,6 +169,45 @@ def is_choice_shaped(item: str) -> bool:
     )
 
 
+_TICKED_ID_RE = re.compile(r"`([A-Za-z0-9][A-Za-z0-9_.-]*-[A-Za-z0-9_.-]+)`")
+POINTER_LOOKUPS = 6
+
+
+def decision_refs(item: str) -> list[str]:
+    """Decision ids an item names: dec-/src- ids, hearth://decisions/ links, and
+    backticked hyphenated tokens (`growth-gap-adc1d857`). ny- ids are excluded."""
+    refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(item)]
+    refs += [m.group(0).split("/decisions/", 1)[1].rstrip(".,;:>") for m in DECISION_LINK_RE.finditer(item)]
+    refs += _TICKED_ID_RE.findall(item)
+    out: list[str] = []
+    for r in refs:
+        if r and not r.startswith("ny-") and r not in out:
+            out.append(r)
+    return out
+
+
+def drop_pointer_items(items: list[str], client) -> list[str]:
+    """Drop items that only point at decisions already pending in Hearth. Those
+    decisions are their own cards in the queue, so an errand that names them is a
+    second card with no buttons. An item stays unless every id it names resolves to
+    a pending decision; a failed or over-budget lookup keeps it."""
+    pending: dict[str, bool] = {}
+    kept: list[str] = []
+    for item in items:
+        refs = decision_refs(item)
+        if not refs:
+            kept.append(item)
+            continue
+        for r in refs:
+            if r in pending or len(pending) >= POINTER_LOOKUPS:
+                continue
+            st, body = client.get(f"/api/decisions/{urllib.parse.quote(r, safe='')}")
+            pending[r] = bool(st == 200 and isinstance(body, dict) and body.get("status") == "pending")
+        if not all(pending.get(r) for r in refs):
+            kept.append(item)
+    return kept
+
+
 def collect_local_media_paths(items: list[str], reply: str, cwd: str) -> list[str]:
     """Collect up to MAX_DECISION_MEDIA existing local media file paths from bullets and reply."""
     base = Path(cwd) if cwd else Path.cwd()
@@ -1004,6 +1043,10 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
         if not already_blocked(session_id, turn_id or reply[-200:]):
             log("block_choice", data, tail=reply[-160:])
             return {"decision": "block", "reason": CHOICE_BLOCK_REASON}
+    if items:
+        items = drop_pointer_items(items, _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT))
+        if not items:
+            log("pointer_items_only", data)
     cwd = data.get("cwd") or os.getcwd()
     entry = {
         "session_id": session_id,
