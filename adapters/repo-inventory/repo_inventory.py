@@ -238,7 +238,9 @@ def cmd_digest(a) -> int:
     facts = [json.loads(p.read_text()) for p in (HOME / "facts").glob("*.json")]
     facts.sort(key=lambda f: (f["commits_90d"], f["pushed"]), reverse=True)
     stale = {s["repo"] for s in stale_cards()}
-    parts = [f"# Repo inventory ({dt.date.today()})\n",
+    ranking = HOME / "RANKING.md"
+    parts = [ranking.read_text().strip() + "\n\n---\n"] if ranking.exists() else []
+    parts += [f"# Repo inventory ({dt.date.today()})\n",
              "| repo | pushed | c30d | c90d | commits | files | langs | market signals |",
              "|---|---|---|---|---|---|---|---|"]
     parts += [facts_row(f) for f in facts]

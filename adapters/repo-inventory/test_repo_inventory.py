@@ -49,8 +49,10 @@ def test_collect_stale_digest_cycle(ri, tmp_path, capsys):
     card.write_text("---\nrepo: widget\nsha: deadbeef0000\n---\nold\n")
     assert [s["reason"] for s in ri.stale_cards()] == ["moved"]
 
+    (ri.HOME / "RANKING.md").write_text("# Top 10\nwidget first\n")
     capsys.readouterr()
     assert ri.main(["digest"]) == 0
     digest = (ri.HOME / "digest.md").read_text()
+    assert digest.startswith("# Top 10\nwidget first")
     assert "| widget |" in digest
     assert "widget (card older than HEAD)" in digest
