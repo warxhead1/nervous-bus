@@ -62,9 +62,12 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
     return r.stdout
 
 
+LIST_LIMIT = 500
+
+
 def list_repos(owner: str) -> list[dict]:
     out = subprocess.run(
-        ["gh", "repo", "list", owner, "--limit", "500", "--json",
+        ["gh", "repo", "list", owner, "--limit", str(LIST_LIMIT), "--json",
          "name,isPrivate,isFork,isArchived,pushedAt,createdAt,diskUsage,primaryLanguage,description,url,defaultBranchRef"],
         capture_output=True, text=True, check=True, timeout=120,
     ).stdout
@@ -200,24 +203,39 @@ def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
 
 def cmd_collect(a) -> int:
     repos = list_repos(a.owner)
+    listed = list(repos)
     locals_file = HOME / "locals.json"
     local_specs = json.loads(locals_file.read_text()) if locals_file.exists() else {}
     for spec in a.local or []:
         name, _, path = spec.partition("=")
         local_specs[name] = str(Path(path).expanduser())
+    for name in a.forget or []:
+        local_specs.pop(name, None)
     HOME.mkdir(parents=True, exist_ok=True)
     locals_file.write_text(json.dumps(local_specs, indent=2))
+    ignore_file = HOME / "ignore.txt"  # dead repos, one name per line; # starts a comment
+    ignored = {ln.split("#", 1)[0].strip() for ln in ignore_file.read_text().splitlines()} if ignore_file.exists() else set()
+    ignored.discard("")
+    repos = [r for r in repos if r["name"] not in ignored]
     only = set(filter(None, (a.only or "").split(",")))
+    failed: list[dict] = []
     for name, path in local_specs.items():
-        if not only or name in only or any(s.startswith(f"{name}=") for s in a.local or []):
-            repos = [r for r in repos if r["name"] != name] + [local_meta(name, Path(path))]
+        if name in ignored or not (not only or name in only or any(s.startswith(f"{name}=") for s in a.local or [])):
+            continue
+        try:
+            meta = local_meta(name, Path(path))
+        except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+            failed.append({"repo": name, "error": f"local {path}: {str(e)[:250]} (drop it with --forget {name})"})
+            continue
+        repos = [r for r in repos if r["name"] != name] + [meta]
     if only:
         repos = [r for r in repos if r["name"] in only or "_path" in r]
     (HOME / "facts").mkdir(parents=True, exist_ok=True)
-    index, failed, empty = [], [], []
+    index, empty = [], []
     for meta in sorted(repos, key=lambda r: r["pushedAt"], reverse=True):
         try:
             f = facts_for(a.owner, meta, fetch=not a.no_fetch)
+            f["owner"] = a.owner
         except EmptyRepo:
             empty.append(meta["name"])
             continue
@@ -232,12 +250,17 @@ def cmd_collect(a) -> int:
         (HOME / "facts" / f"{f['repo']}.json").write_text(json.dumps(f, indent=2))
         index.append({k: f[k] for k in ("repo", "pushed", "commits_30d", "commits_90d", "commits_total",
                                         "tracked_files", "fork", "private", "head")})
-    if not only:
+    listing_complete = len(listed) < LIST_LIMIT
+    if not only and listing_complete:
         (HOME / "index.json").write_text(json.dumps(index, indent=2))
         keep = {r["repo"] for r in index} | {f["repo"] for f in failed}
         for fp in (HOME / "facts").glob("*.json"):
-            if fp.stem not in keep:  # deleted, renamed, or now empty upstream
+            owner = json.loads(fp.read_text() or "{}").get("owner", a.owner)
+            if fp.stem not in keep and (owner == a.owner or fp.stem in ignored):  # deleted, renamed, empty, or ignored
                 fp.unlink()
+                card = HOME / "cards" / f"{fp.stem}.md"
+                if fp.stem in ignored and card.exists():
+                    card.unlink()
     json.dump({"collected": len(index), "empty": empty, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
     print()
     return 1 if failed else 0
@@ -283,6 +306,10 @@ def cmd_stale(a) -> int:
 
 def facts_row(f: dict) -> str:
     sig = ",".join(sorted(f["signals"]))
+    if f.get("collect_error"):
+        sig += " (facts not current: last collect failed)"
+    elif f.get("degraded"):
+        sig += " (default branch missing from mirror)"
     lang = "/".join(list(f["languages"])[:2])
     return (f"| {f['repo']} | {f['pushed']} | {f['commits_30d']} | {f['commits_90d']} | "
             f"{f['commits_total']} | {f['tracked_files']} | {lang} | {sig} |")
@@ -291,7 +318,7 @@ def facts_row(f: dict) -> str:
 def cmd_digest(a) -> int:
     facts = [json.loads(p.read_text()) for p in (HOME / "facts").glob("*.json")]
     facts.sort(key=lambda f: (f["commits_90d"], f["pushed"]), reverse=True)
-    stale = {s["repo"] for s in stale_cards()}
+    stale = {s["repo"]: s["reason"] for s in stale_cards()}
     ranking = HOME / "RANKING.md"
     parts = [ranking.read_text().strip() + "\n\n---\n"] if ranking.exists() else []
     parts += [f"# Repo inventory ({dt.date.today()})\n",
@@ -302,7 +329,7 @@ def cmd_digest(a) -> int:
     for f in facts:
         card = HOME / "cards" / f"{f['repo']}.md"
         if card.exists():
-            flag = " (card older than HEAD)" if f["repo"] in stale else ""
+            flag = f" (card needs refresh: {stale[f['repo']]})" if f["repo"] in stale else ""
             parts.append(f"\n---\n<!-- {f['repo']}{flag} -->\n" + card.read_text().strip())
     text = "\n".join(parts) + "\n"
     if len(text.encode()) > a.max_bytes:
@@ -322,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--owner", default=os.environ.get("REPO_INVENTORY_OWNER", "warxhead1"))
     c.add_argument("--only")
     c.add_argument("--no-fetch", action="store_true")
+    c.add_argument("--forget", action="append", metavar="NAME", help="stop collecting a saved --local repo")
     c.add_argument("--local", action="append", metavar="NAME=PATH",
                    help="add or override a repo from a local git dir (repeatable)")
     c.set_defaults(fn=cmd_collect)

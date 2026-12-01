@@ -62,7 +62,7 @@ def test_collect_stale_digest_cycle(ri, tmp_path, capsys):
     digest = (ri.HOME / "digest.md").read_text()
     assert digest.startswith("# Top 10\nwidget first")
     assert "| widget |" in digest
-    assert "widget (card older than HEAD)" in digest
+    assert "widget (card needs refresh: moved)" in digest
 
 
 def test_empty_repo_is_reported_not_failed(ri, tmp_path, monkeypatch, capsys):
@@ -96,3 +96,37 @@ def test_full_collect_drops_facts_for_repos_that_are_gone(ri, tmp_path):
     (ri.HOME / "facts" / "renamed-away.json").write_text("{}")
     assert ri.main(["collect"]) == 0
     assert not (ri.HOME / "facts" / "renamed-away.json").exists()
+
+
+def test_ignored_repo_drops_out_with_its_card(ri, tmp_path):
+    repo = make_repo(tmp_path / "deadrepo")
+    assert ri.main(["collect", "--local", f"deadrepo={repo}"]) == 0
+    (ri.HOME / "cards").mkdir()
+    (ri.HOME / "cards" / "deadrepo.md").write_text("---\nsha: abc1234\n---\n")
+    (ri.HOME / "ignore.txt").write_text("deadrepo  # unused\n")
+    assert ri.main(["collect"]) == 0
+    assert not (ri.HOME / "facts" / "deadrepo.json").exists()
+    assert not (ri.HOME / "cards" / "deadrepo.md").exists()
+
+
+def test_moved_local_repo_fails_softly_and_can_be_forgotten(ri, tmp_path, capsys):
+    repo = make_repo(tmp_path / "wanders")
+    assert ri.main(["collect", "--local", f"wanders={repo}"]) == 0
+    repo.rename(tmp_path / "elsewhere")
+    capsys.readouterr()
+    assert ri.main(["collect"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert [f["repo"] for f in out["failed"]] == ["wanders"]
+    assert ri.main(["collect", "--forget", "wanders"]) == 0
+
+
+def test_prune_spares_other_owners_and_truncated_listings(ri, tmp_path, monkeypatch):
+    (ri.HOME / "facts").mkdir(parents=True)
+    (ri.HOME / "facts" / "theirs.json").write_text(json.dumps({"owner": "someone-else"}))
+    assert ri.main(["collect", "--owner", "me"]) == 0
+    assert (ri.HOME / "facts" / "theirs.json").exists()
+    (ri.HOME / "facts" / "mine.json").write_text(json.dumps({"owner": "me"}))
+    monkeypatch.setattr(ri, "list_repos", lambda owner: [{"name": f"r{i}", "pushedAt": "2026-01-01"} for i in range(ri.LIST_LIMIT)])
+    monkeypatch.setattr(ri, "facts_for", lambda *a, **k: (_ for _ in ()).throw(ri.EmptyRepo("x")))
+    assert ri.main(["collect", "--owner", "me"]) == 0
+    assert (ri.HOME / "facts" / "mine.json").exists()

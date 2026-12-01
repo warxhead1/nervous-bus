@@ -13,6 +13,9 @@ repo-inventory stale                            # cards to rewrite: missing or o
 repo-inventory digest --max-bytes 2000000       # facts table + all cards -> digest.md
 ```
 
+Dead repos go in `~/.cache/nervous-bus/repo-inventory/ignore.txt`, one name per line. The next full
+`collect` drops their facts and cards.
+
 Output lives in `~/.cache/nervous-bus/repo-inventory/` (`facts/`, `cards/`, `digest.md`).
 Mirrors live in `~/data2/cache/repo-inventory/mirrors/`. Neither belongs in this public repo:
 cards describe private ventures.
