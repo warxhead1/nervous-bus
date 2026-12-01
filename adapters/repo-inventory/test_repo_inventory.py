@@ -144,12 +144,22 @@ def test_detached_head_local_repo_still_collects(ri, tmp_path):
     assert facts["default_branch"] == "main" and facts["commits_total"] == 1
 
 
-def test_github_forks_are_skipped_and_their_cards_dropped(ri, tmp_path, monkeypatch):
+def test_github_forks_are_skipped_but_their_cards_kept(ri, tmp_path, monkeypatch, capsys):
     (ri.HOME / "facts").mkdir(parents=True)
     (ri.HOME / "cards").mkdir()
     (ri.HOME / "facts" / "upstreamcopy.json").write_text(json.dumps({"owner": "me"}))
     (ri.HOME / "cards" / "upstreamcopy.md").write_text("---\nsha: abc1234\n---\n")
     monkeypatch.setattr(ri, "list_repos", lambda owner: [{"name": "upstreamcopy", "isFork": True, "pushedAt": "2026-01-01"}])
+    capsys.readouterr()
     assert ri.main(["collect", "--owner", "me"]) == 0
+    assert json.loads(capsys.readouterr().out)["skipped_forks"] == ["upstreamcopy"]
     assert not (ri.HOME / "facts" / "upstreamcopy.json").exists()
-    assert not (ri.HOME / "cards" / "upstreamcopy.md").exists()
+    assert (ri.HOME / "cards" / "upstreamcopy.md").exists()  # only ignore.txt deletes cards
+
+
+def test_naming_a_fork_opts_it_in(ri, tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "myfork")
+    monkeypatch.setattr(ri, "list_repos", lambda owner: [{"name": "myfork", "isFork": True, "pushedAt": "2026-01-01"}])
+    assert ri.main(["collect", "--local", f"myfork={repo}"]) == 0
+    assert ri.main(["collect"]) == 0  # the saved --local keeps it in
+    assert (ri.HOME / "facts" / "myfork.json").exists()

@@ -226,11 +226,11 @@ def cmd_collect(a) -> int:
     ignored = {ln.split("#", 1)[0].strip() for ln in ignore_file.read_text().splitlines()} if ignore_file.exists() else set()
     ignored.discard("")
     repos = [r for r in repos if r["name"] not in ignored]
-    if not a.include_forks:  # other people's work is not a venture; a detached copy goes in ignore.txt
-        forks = {r["name"] for r in repos if r.get("isFork")}
-        ignored |= forks
-        repos = [r for r in repos if r["name"] not in forks]
     only = set(filter(None, (a.only or "").split(",")))
+    # Other people's work is not a venture. Naming a fork in --only or --local opts it back in.
+    skipped_forks = sorted(r["name"] for r in repos if r.get("isFork") and not a.include_forks
+                           and r["name"] not in only and r["name"] not in local_specs)
+    repos = [r for r in repos if r["name"] not in skipped_forks]
     failed: list[dict] = []
     for name, path in local_specs.items():
         if name in ignored or not (not only or name in only or any(s.startswith(f"{name}=") for s in a.local or [])):
@@ -271,7 +271,7 @@ def cmd_collect(a) -> int:
                 card = HOME / "cards" / f"{fp.stem}.md"
                 if fp.stem in ignored and card.exists():
                     card.unlink()
-    json.dump({"collected": len(index), "empty": empty, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
+    json.dump({"collected": len(index), "empty": empty, "skipped_forks": skipped_forks, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
     print()
     return 1 if failed else 0
 
