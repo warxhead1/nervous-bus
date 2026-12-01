@@ -140,8 +140,17 @@ def local_meta(name: str, path: Path) -> dict:
     return {"name": name, "url": f"file://{path}", "isPrivate": True, "isFork": False, "isArchived": False,
             "pushedAt": git(path, "log", "-1", "--format=%cI", "HEAD").strip(), "createdAt": first,
             "diskUsage": 0, "primaryLanguage": None, "description": "(local only, no GitHub remote)",
-            "defaultBranchRef": {"name": git(path, "symbolic-ref", "--short", "HEAD").strip()},
+            "defaultBranchRef": {"name": git(path, "symbolic-ref", "--short", "HEAD", check=False).strip()},
             "_path": str(path)}
+
+
+def mark_not_current(name: str, error: str) -> None:
+    """Keep the last good facts for a repo that failed, but say they are not current."""
+    old = HOME / "facts" / f"{name}.json"
+    if old.exists():
+        f = json.loads(old.read_text())
+        f["collect_error"] = error
+        old.write_text(json.dumps(f, indent=2))
 
 
 class EmptyRepo(Exception):
@@ -226,6 +235,7 @@ def cmd_collect(a) -> int:
             meta = local_meta(name, Path(path))
         except (RuntimeError, subprocess.SubprocessError, OSError) as e:
             failed.append({"repo": name, "error": f"local {path}: {str(e)[:250]} (drop it with --forget {name})"})
+            mark_not_current(name, failed[-1]["error"])
             continue
         repos = [r for r in repos if r["name"] != name] + [meta]
     if only:
@@ -241,11 +251,7 @@ def cmd_collect(a) -> int:
             continue
         except (RuntimeError, subprocess.SubprocessError, UnicodeError, ValueError) as e:
             failed.append({"repo": meta["name"], "error": str(e)[:300]})
-            old = HOME / "facts" / f"{meta['name']}.json"
-            if old.exists():  # keep the last good facts, but say they are not current
-                f = json.loads(old.read_text())
-                f["collect_error"] = str(e)[:300]
-                old.write_text(json.dumps(f, indent=2))
+            mark_not_current(meta["name"], str(e)[:300])
             continue
         (HOME / "facts" / f"{f['repo']}.json").write_text(json.dumps(f, indent=2))
         index.append({k: f[k] for k in ("repo", "pushed", "commits_30d", "commits_90d", "commits_total",
@@ -255,7 +261,7 @@ def cmd_collect(a) -> int:
         (HOME / "index.json").write_text(json.dumps(index, indent=2))
         keep = {r["repo"] for r in index} | {f["repo"] for f in failed}
         for fp in (HOME / "facts").glob("*.json"):
-            owner = json.loads(fp.read_text() or "{}").get("owner", a.owner)
+            owner = json.loads(fp.read_text() or "{}").get("owner")
             if fp.stem not in keep and (owner == a.owner or fp.stem in ignored):  # deleted, renamed, empty, or ignored
                 fp.unlink()
                 card = HOME / "cards" / f"{fp.stem}.md"

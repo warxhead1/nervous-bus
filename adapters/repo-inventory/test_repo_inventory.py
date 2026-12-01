@@ -93,8 +93,10 @@ def test_odd_bytes_and_paths_do_not_break_collect(ri, tmp_path):
 
 def test_full_collect_drops_facts_for_repos_that_are_gone(ri, tmp_path):
     (ri.HOME / "facts").mkdir(parents=True)
-    (ri.HOME / "facts" / "renamed-away.json").write_text("{}")
-    assert ri.main(["collect"]) == 0
+    (ri.HOME / "facts" / "renamed-away.json").write_text(json.dumps({"owner": "me"}))
+    (ri.HOME / "facts" / "unowned.json").write_text("{}")
+    assert ri.main(["collect", "--owner", "me"]) == 0
+    assert (ri.HOME / "facts" / "unowned.json").exists()
     assert not (ri.HOME / "facts" / "renamed-away.json").exists()
 
 
@@ -117,6 +119,8 @@ def test_moved_local_repo_fails_softly_and_can_be_forgotten(ri, tmp_path, capsys
     assert ri.main(["collect"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert [f["repo"] for f in out["failed"]] == ["wanders"]
+    assert [x["reason"] for x in ri.stale_cards()] == ["missing"]
+    assert "collect_error" in json.loads((ri.HOME / "facts" / "wanders.json").read_text())
     assert ri.main(["collect", "--forget", "wanders"]) == 0
 
 
@@ -130,3 +134,11 @@ def test_prune_spares_other_owners_and_truncated_listings(ri, tmp_path, monkeypa
     monkeypatch.setattr(ri, "facts_for", lambda *a, **k: (_ for _ in ()).throw(ri.EmptyRepo("x")))
     assert ri.main(["collect", "--owner", "me"]) == 0
     assert (ri.HOME / "facts" / "mine.json").exists()
+
+
+def test_detached_head_local_repo_still_collects(ri, tmp_path):
+    repo = make_repo(tmp_path / "detached")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
+    assert ri.main(["collect", "--local", f"detached={repo}"]) == 0
+    facts = json.loads((ri.HOME / "facts" / "detached.json").read_text())
+    assert facts["default_branch"] == "main" and facts["commits_total"] == 1
