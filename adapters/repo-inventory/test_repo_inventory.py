@@ -1,0 +1,56 @@
+"""repo-inventory end to end against a throwaway local git repo (no network)."""
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SPEC = importlib.util.spec_from_file_location("ri", Path(__file__).with_name("repo_inventory.py"))
+
+
+@pytest.fixture
+def ri(tmp_path, monkeypatch):
+    monkeypatch.setenv("REPO_INVENTORY_HOME", str(tmp_path / "home"))
+    mod = importlib.util.module_from_spec(SPEC)
+    SPEC.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "list_repos", lambda owner: [])
+    return mod
+
+
+def make_repo(path: Path) -> Path:
+    path.mkdir()
+    run = lambda *a: subprocess.run(["git", "-C", str(path), *a], check=True, capture_output=True)
+    run("init", "-q", "-b", "main")
+    (path / "README.md").write_text("# Widget\nSells widgets.\n")
+    (path / "web").mkdir()
+    (path / "web" / "pricing.html").write_text("<p>$9</p>")
+    (path / "main.go").write_text("package main\n")
+    run("add", ".")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return path
+
+
+def test_collect_stale_digest_cycle(ri, tmp_path, capsys):
+    repo = make_repo(tmp_path / "widget")
+    assert ri.main(["collect", "--local", f"widget={repo}"]) == 0
+    facts = json.loads((ri.HOME / "facts" / "widget.json").read_text())
+    assert facts["commits_total"] == 1
+    assert facts["languages"]["Go"] == 1
+    assert "web/pricing.html" in facts["signals"]["billing"]
+    assert facts["readme_head"].startswith("# Widget")
+
+    assert [s["reason"] for s in ri.stale_cards()] == ["missing"]
+    (ri.HOME / "cards").mkdir()
+    card = ri.HOME / "cards" / "widget.md"
+    card.write_text(f"---\nrepo: widget\nsha: {facts['head'][:12]}\n---\n## Verdict\nShip it.\n")
+    assert ri.stale_cards() == []
+
+    card.write_text("---\nrepo: widget\nsha: deadbeef0000\n---\nold\n")
+    assert [s["reason"] for s in ri.stale_cards()] == ["moved"]
+
+    capsys.readouterr()
+    assert ri.main(["digest"]) == 0
+    digest = (ri.HOME / "digest.md").read_text()
+    assert "| widget |" in digest
+    assert "widget (card older than HEAD)" in digest

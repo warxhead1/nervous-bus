@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""repo-inventory: a regenerable map of every repo an owner has, for venture triage.
+
+Deterministic facts come from blobless mirror clones (one per repo, refreshed with
+`git fetch`), so they match GitHub rather than whatever stale checkout sits on disk.
+Judgment lives in per-repo cards that agents write; each card records the commit it
+was written at, so `stale` lists exactly the cards to refresh after new pushes.
+
+Output stays in the private cache, never this public repo:
+  $REPO_INVENTORY_HOME (default ~/.cache/nervous-bus/repo-inventory)
+    facts/<repo>.json   deterministic facts
+    cards/<repo>.md     agent-written venture card (front matter: repo, sha, written)
+    digest.md           facts table + every card, sized for a chat-model upload
+
+Commands:
+  collect [--owner O] [--only a,b] [--no-fetch] [--local NAME=PATH ...]
+                                                   refresh mirrors and facts
+  stale                                            cards whose sha != mirror HEAD
+  digest [--max-bytes N]                           assemble digest.md
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+HOME = Path(os.environ.get("REPO_INVENTORY_HOME", Path.home() / ".cache/nervous-bus/repo-inventory"))
+MIRRORS = Path(os.environ.get("REPO_INVENTORY_MIRRORS", Path.home() / "data2/cache/repo-inventory/mirrors"))
+
+# Path patterns that are evidence of a path to market. Matched against tracked file paths.
+SIGNALS = {
+    "billing": r"(stripe|checkout|billing|pricing|paddle|lemonsqueezy|subscription|invoice|refund)",
+    "legal": r"(privacy|terms|tos|refund-policy|eula|legal)",
+    "deploy": r"(dockerfile|docker-compose|fly\.toml|vercel\.json|netlify|systemd/|\.service$|caddyfile|nginx|deploy)",
+    "mobile_store": r"(fastlane|play-store|playstore|appstore|app-store|androidmanifest\.xml|build\.gradle|\.xcodeproj)",
+    "landing": r"(landing|index\.html$|pricing\.html|marketing|launch)",
+    "ci": r"^\.github/workflows/",
+    "tests": r"(^|/)(tests?|__tests__|spec)(/|$)|_test\.(go|py|rs)$|\.test\.(ts|js)$",
+    "game": r"(\.gd$|\.tscn$|\.uproject$|bevy|godot|unity|sprite|tileset|level)",
+    "gtm_docs": r"(gtm|go-to-market|market|revenue|monetiz|business|venture|customer|launch|pitch)",
+}
+EXT_LANG = {
+    ".rs": "Rust", ".go": "Go", ".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
+    ".js": "JavaScript", ".jsx": "JavaScript", ".kt": "Kotlin", ".java": "Java", ".swift": "Swift",
+    ".cpp": "C++", ".cc": "C++", ".h": "C/C++", ".c": "C", ".cs": "C#", ".gd": "GDScript",
+    ".wgsl": "WGSL", ".glsl": "GLSL", ".html": "HTML", ".css": "CSS", ".sql": "SQL", ".sh": "Shell",
+    ".dart": "Dart", ".lua": "Lua", ".zig": "Zig", ".md": "Markdown",
+}
+
+
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} in {repo}: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def list_repos(owner: str) -> list[dict]:
+    out = subprocess.run(
+        ["gh", "repo", "list", owner, "--limit", "500", "--json",
+         "name,isPrivate,isFork,isArchived,pushedAt,createdAt,diskUsage,primaryLanguage,description,url,defaultBranchRef"],
+        capture_output=True, text=True, check=True, timeout=120,
+    ).stdout
+    return json.loads(out)
+
+
+def mirror(owner: str, name: str, fetch: bool) -> Path:
+    path = MIRRORS / f"{name}.git"
+    if not path.exists():
+        MIRRORS.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["gh", "repo", "clone", f"{owner}/{name}", str(path), "--",
+                        "--bare", "--filter=blob:none", "--quiet"], check=True, timeout=1800)
+    elif fetch:
+        git(path, "fetch", "--quiet", "--prune", "origin", "+refs/heads/*:refs/heads/*")
+    return path
+
+
+def find_local_checkouts(name: str) -> list[str]:
+    """Working trees on disk whose origin points at this repo, freshest HEAD first."""
+    home = Path.home()
+    cands = [home / "projects" / name, home / "data2" / name]
+    for parent in (home / "data2/worktrees" / name, home / "projects" / f"{name}.worktrees"):
+        if parent.is_dir():
+            cands += [p for p in parent.iterdir() if p.is_dir()]
+    found = []
+    for c in cands:
+        if not (c / ".git").exists():
+            continue
+        try:
+            url = git(c, "remote", "get-url", "origin").strip()
+            when = int(git(c, "log", "-1", "--format=%ct").strip() or 0)
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+            continue
+        if re.search(rf"[/:][^/]+/{re.escape(name)}(\.git)?$", url):
+            found.append((when, str(c)))
+    return [p for _, p in sorted(found, reverse=True)]
+
+
+def signals(paths: list[str]) -> dict[str, list[str]]:
+    hits: dict[str, list[str]] = {}
+    for key, pat in SIGNALS.items():
+        rx = re.compile(pat, re.I)
+        matched = [p for p in paths if rx.search(p) and "node_modules/" not in p and "vendor/" not in p]
+        if matched:
+            hits[key] = matched[:8] + ([f"... +{len(matched) - 8} more"] if len(matched) > 8 else [])
+    return hits
+
+
+def readme_head(repo: Path, ref: str, paths: list[str], lines: int = 25) -> str:
+    for p in paths:
+        if "/" not in p and p.lower().startswith("readme"):
+            text = git(repo, "show", f"{ref}:{p}", check=False)
+            return "\n".join(text.splitlines()[:lines])
+    return ""
+
+
+def local_meta(name: str, path: Path) -> dict:
+    """Synthesize gh-shaped metadata for a repo that only lives on this box."""
+    first = git(path, "log", "--reverse", "--format=%cI", "HEAD").split("\n", 1)[0]
+    return {"name": name, "url": f"file://{path}", "isPrivate": True, "isFork": False, "isArchived": False,
+            "pushedAt": git(path, "log", "-1", "--format=%cI", "HEAD").strip(), "createdAt": first,
+            "diskUsage": 0, "primaryLanguage": None, "description": "(local only, no GitHub remote)",
+            "defaultBranchRef": {"name": git(path, "symbolic-ref", "--short", "HEAD").strip()},
+            "_path": str(path)}
+
+
+def facts_for(owner: str, meta: dict, fetch: bool) -> dict:
+    name = meta["name"]
+    repo = Path(meta["_path"]) if "_path" in meta else mirror(owner, name, fetch)
+    ref = (meta.get("defaultBranchRef") or {}).get("name") or "main"
+    if not git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).strip():
+        ref = "HEAD"
+    head = git(repo, "rev-parse", ref).strip()
+    paths = git(repo, "ls-tree", "-r", "--name-only", ref).splitlines()
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def count_since(days: int) -> int:
+        since = (now - dt.timedelta(days=days)).strftime("%Y-%m-%d")
+        return int(git(repo, "rev-list", "--count", f"--since={since}", ref).strip())
+
+    langs = Counter(EXT_LANG.get(Path(p).suffix.lower()) for p in paths)
+    langs.pop(None, None)
+    top_dirs = Counter(p.split("/", 1)[0] for p in paths if "/" in p)
+    docs = [p for p in paths if p.lower().endswith(".md") and p.count("/") <= 2][:60]
+    return {
+        "repo": name,
+        "url": meta["url"],
+        "private": meta["isPrivate"],
+        "fork": meta["isFork"],
+        "archived": meta["isArchived"],
+        "description": meta.get("description") or "",
+        "github_language": (meta.get("primaryLanguage") or {}).get("name"),
+        "disk_kb": meta["diskUsage"],
+        "created": meta["createdAt"][:10],
+        "pushed": meta["pushedAt"][:10],
+        "default_branch": ref,
+        "head": head,
+        "head_date": git(repo, "log", "-1", "--format=%cs", ref).strip(),
+        "first_commit": git(repo, "log", "--reverse", "--format=%cs", ref).split("\n", 1)[0],
+        "commits_total": int(git(repo, "rev-list", "--count", ref).strip()),
+        "commits_30d": count_since(30),
+        "commits_90d": count_since(90),
+        "tracked_files": len(paths),
+        "languages": dict(langs.most_common(6)),
+        "top_dirs": dict(top_dirs.most_common(15)),
+        "docs": docs,
+        "signals": signals(paths),
+        "readme_head": readme_head(repo, ref, paths),
+        "mirror": str(repo),
+        "local_checkouts": find_local_checkouts(name)[:3],
+        "collected": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def cmd_collect(a) -> int:
+    repos = list_repos(a.owner)
+    only = set(filter(None, (a.only or "").split(",")))
+    if only:
+        repos = [r for r in repos if r["name"] in only]
+    for spec in a.local or []:
+        name, _, path = spec.partition("=")
+        repos = [r for r in repos if r["name"] != name] + [local_meta(name, Path(path).expanduser())]
+    (HOME / "facts").mkdir(parents=True, exist_ok=True)
+    index, failed = [], []
+    for meta in sorted(repos, key=lambda r: r["pushedAt"], reverse=True):
+        try:
+            f = facts_for(a.owner, meta, fetch=not a.no_fetch)
+        except (RuntimeError, subprocess.SubprocessError) as e:
+            failed.append({"repo": meta["name"], "error": str(e)[:300]})
+            continue
+        (HOME / "facts" / f"{f['repo']}.json").write_text(json.dumps(f, indent=2))
+        index.append({k: f[k] for k in ("repo", "pushed", "commits_30d", "commits_90d", "commits_total",
+                                        "tracked_files", "fork", "private", "head")})
+    if not only:
+        (HOME / "index.json").write_text(json.dumps(index, indent=2))
+    json.dump({"collected": len(index), "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
+    print()
+    return 1 if failed else 0
+
+
+def card_sha(card: Path) -> str | None:
+    m = re.search(r"^sha:\s*([0-9a-f]{7,40})\s*$", card.read_text(), re.M)
+    return m.group(1) if m else None
+
+
+def stale_cards() -> list[dict]:
+    out = []
+    for fp in sorted((HOME / "facts").glob("*.json")):
+        f = json.loads(fp.read_text())
+        card = HOME / "cards" / f"{f['repo']}.md"
+        sha = card_sha(card) if card.exists() else None
+        if sha is None or not f["head"].startswith(sha):
+            out.append({"repo": f["repo"], "card_sha": sha, "head": f["head"][:12],
+                        "reason": "missing" if not card.exists() else "moved"})
+    return out
+
+
+def cmd_stale(a) -> int:
+    json.dump(stale_cards(), sys.stdout, indent=2)
+    print()
+    return 0
+
+
+def facts_row(f: dict) -> str:
+    sig = ",".join(sorted(f["signals"]))
+    lang = "/".join(list(f["languages"])[:2])
+    return (f"| {f['repo']} | {f['pushed']} | {f['commits_30d']} | {f['commits_90d']} | "
+            f"{f['commits_total']} | {f['tracked_files']} | {lang} | {sig} |")
+
+
+def cmd_digest(a) -> int:
+    facts = [json.loads(p.read_text()) for p in (HOME / "facts").glob("*.json")]
+    facts.sort(key=lambda f: (f["commits_90d"], f["pushed"]), reverse=True)
+    stale = {s["repo"] for s in stale_cards()}
+    parts = [f"# Repo inventory ({dt.date.today()})\n",
+             "| repo | pushed | c30d | c90d | commits | files | langs | market signals |",
+             "|---|---|---|---|---|---|---|---|"]
+    parts += [facts_row(f) for f in facts]
+    parts.append("")
+    for f in facts:
+        card = HOME / "cards" / f"{f['repo']}.md"
+        if card.exists():
+            flag = " (card older than HEAD)" if f["repo"] in stale else ""
+            parts.append(f"\n---\n<!-- {f['repo']}{flag} -->\n" + card.read_text().strip())
+    text = "\n".join(parts) + "\n"
+    if len(text.encode()) > a.max_bytes:
+        text = text.encode()[: a.max_bytes].decode(errors="ignore") + "\n\n[truncated at max-bytes]\n"
+    out = HOME / "digest.md"
+    out.write_text(text)
+    json.dump({"digest": str(out), "bytes": len(text.encode()), "cards": sum(1 for f in facts if (HOME / "cards" / f"{f['repo']}.md").exists()),
+               "stale": sorted(stale)}, sys.stdout, indent=2)
+    print()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="repo-inventory", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("collect")
+    c.add_argument("--owner", default=os.environ.get("REPO_INVENTORY_OWNER", "warxhead1"))
+    c.add_argument("--only")
+    c.add_argument("--no-fetch", action="store_true")
+    c.add_argument("--local", action="append", metavar="NAME=PATH",
+                   help="add or override a repo from a local git dir (repeatable)")
+    c.set_defaults(fn=cmd_collect)
+    sub.add_parser("stale").set_defaults(fn=cmd_stale)
+    d = sub.add_parser("digest")
+    d.add_argument("--max-bytes", type=int, default=2_000_000)
+    d.set_defaults(fn=cmd_digest)
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
