@@ -227,6 +227,10 @@ def cmd_collect(a) -> int:
     ignored.discard("")
     repos = [r for r in repos if r["name"] not in ignored]
     only = set(filter(None, (a.only or "").split(",")))
+    # Other people's work is not a venture. Naming a fork in --only or --local opts it back in.
+    skipped_forks = sorted(r["name"] for r in repos if r.get("isFork") and not a.include_forks
+                           and r["name"] not in only and r["name"] not in local_specs)
+    repos = [r for r in repos if r["name"] not in skipped_forks]
     failed: list[dict] = []
     for name, path in local_specs.items():
         if name in ignored or not (not only or name in only or any(s.startswith(f"{name}=") for s in a.local or [])):
@@ -267,7 +271,7 @@ def cmd_collect(a) -> int:
                 card = HOME / "cards" / f"{fp.stem}.md"
                 if fp.stem in ignored and card.exists():
                     card.unlink()
-    json.dump({"collected": len(index), "empty": empty, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
+    json.dump({"collected": len(index), "empty": empty, "skipped_forks": skipped_forks, "failed": failed, "home": str(HOME)}, sys.stdout, indent=2)
     print()
     return 1 if failed else 0
 
@@ -355,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--owner", default=os.environ.get("REPO_INVENTORY_OWNER", "warxhead1"))
     c.add_argument("--only")
     c.add_argument("--no-fetch", action="store_true")
+    c.add_argument("--include-forks", action="store_true", help="also map repos GitHub marks as forks")
     c.add_argument("--forget", action="append", metavar="NAME", help="stop collecting a saved --local repo")
     c.add_argument("--local", action="append", metavar="NAME=PATH",
                    help="add or override a repo from a local git dir (repeatable)")
