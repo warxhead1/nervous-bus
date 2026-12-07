@@ -4,21 +4,25 @@ End-to-end cases drive the real hook entry point (`argshape.py hook ...`) as a
 subprocess with JSON on stdin, against a throwaway state dir, a real fake CLI
 (argparse, so its errors and --help are genuine), and a real sqlite database.
 """
+import contextlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import errclass  # noqa: E402
 import helpspec  # noqa: E402
+import core      # noqa: E402
 import segment   # noqa: E402
 import sqlshape  # noqa: E402
 
@@ -302,6 +306,107 @@ Commands:
 
     def test_never_runs_denylisted(self):
         self.assertFalse(helpspec.safe_to_run("/bin/rm", "rm", True))
+
+
+class PatientProbeTests(unittest.TestCase):
+    """A probe is bounded by lack of progress, so host load cannot decide its verdict."""
+
+    def script(self, body):
+        d = tempfile.mkdtemp(prefix="argshape-probe-")
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "probe")
+        with open(path, "w") as f:
+            f.write("#!" + sys.executable + "\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_a_slow_but_working_probe_is_waited_for(self):
+        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+                           "print('usage: probe [-e PATTERN] [-n]')\n")
+        p = helpspec.run_patient([path], 0.1)      # patience far below the CPU it needs
+        self.assertEqual(p.returncode, 0)
+        self.assertIn(b"usage: probe", p.stdout)
+
+    def sh(self, body):
+        path = self.script("")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        return path
+
+    def spawns(self):
+        """Count the probes actually started."""
+        real = subprocess.Popen
+        return mock.patch.object(helpspec.subprocess, "Popen", side_effect=lambda *a, **kw: real(*a, **kw))
+
+    def elapsed_until_killed(self, *args, **kw):
+        t0 = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            helpspec.run_patient(*args, **kw)
+        return time.monotonic() - t0
+
+    def test_a_sleeping_probe_is_killed_after_one_quiet_interval(self):
+        path = self.sh("exec sleep 600\n")
+        self.assertLess(self.elapsed_until_killed([path], 0.2, cap=120), 60)
+
+    def test_a_busy_hang_is_killed_at_the_cap(self):
+        path = self.script("while True: pass\n")
+        took = self.elapsed_until_killed([path], 0.1, cap=2.0)
+        self.assertGreaterEqual(took, 1.9)
+        self.assertLess(took, 20)
+
+    def test_a_cap_shorter_than_patience_is_not_overshot(self):
+        path = self.sh("exec sleep 600\n")
+        self.assertLess(self.elapsed_until_killed([path], 120, cap=0.5), 60)
+
+    def test_a_wrapper_waiting_on_a_busy_child_is_not_hung(self):
+        path = self.sh(f"{sys.executable} -c 'import time\nwhile time.process_time() < 0.8: pass\n"
+                       "print(\"usage: wrapped\")'\ntrue\n")
+        self.assertIn(b"usage: wrapped", helpspec.run_patient([path], 0.1).stdout)
+
+    def test_a_detached_grandchild_holding_the_pipes_does_not_outlast_the_cap(self):
+        path = self.sh('setsid sleep 600 &\necho $! > "$0.pid"\nexec sleep 600\n')
+
+        def reap():
+            with contextlib.suppress(OSError, ValueError), open(path + ".pid") as f:
+                os.kill(int(f.read()), signal.SIGKILL)
+
+        self.addCleanup(reap)
+        took = self.elapsed_until_killed([path], 10, cap=10)
+        self.assertTrue(os.path.exists(path + ".pid"), "the grandchild never started")
+        self.assertLess(took, 120)
+
+    def test_fallback_flags_share_one_budget(self):
+        path = self.script("while True: pass\n")
+        for probe in (lambda: helpspec.run_help(path, [], timeout=0.1),
+                      lambda: helpspec.version_of(path, timeout=0.1)):
+            with mock.patch.object(helpspec, "PROBE_CAP_S", 1.0), self.spawns() as popen:
+                with helpspec.budget():
+                    probe()
+                    probe()
+            self.assertEqual(popen.call_count, 1)
+
+    def test_the_failure_and_success_hooks_run_inside_a_budget(self):
+        seen = []
+
+        def look(*args, **kw):
+            seen.append(helpspec._deadline)
+            return True
+
+        ev = {"tool_input": {"command": "x"}, "error": "e"}
+        with mock.patch.object(core, "harness_failure", side_effect=look), \
+                mock.patch.object(core, "_settle_applied", side_effect=look), \
+                mock.patch.object(core.store, "upsert_count"):
+            for hook in (core.on_failure, core.on_success):
+                seen.clear()
+                hook(mock.MagicMock(), {}, ev)
+                self.assertEqual(len(seen), 1, hook.__name__)
+                self.assertIsNotNone(seen[0], hook.__name__)
+                self.assertIsNone(helpspec._deadline, hook.__name__)
+
+    def test_run_help_reads_help_from_a_slow_starting_binary(self):
+        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+                           "print('usage: probe\\n  -e PATTERN  pattern\\n  -n  numbers')\n")
+        self.assertIn("-e PATTERN", helpspec.run_help(path, [], timeout=0.1))
 
 
 class ShapeTests(unittest.TestCase):
