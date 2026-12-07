@@ -6,8 +6,9 @@ This repository runs only on self-hosted runners, so every `runs-on` must name
 
 A pull request from a fork runs the fork's code. On a self-hosted runner that
 code runs on our own machine. Every job with `self-hosted` in `runs-on`, and
-every job that calls a reusable workflow with `uses`, must either carry the same-repo condition in its `if:`, or sit in a workflow with no
-pull_request trigger. `pull_request_target` with such a job always fails.
+every job that calls a reusable workflow with `uses`, must either require the same
+repository in its `if:`, or sit in a workflow that no fork can reach. The condition must be the whole `if:` or one of its top-level
+`&&` parts. `pull_request_target` with such a job always fails.
 
 usage: check_self_hosted_guard.py [workflow dir]
 """
@@ -18,6 +19,8 @@ from pathlib import Path
 import yaml  # a missing PyYAML stops the guard, it never passes
 
 GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
+# Passes every other event, so it is only enough where pull_request is the one fork trigger.
+UNLESS_PULL_REQUEST = f"github.event_name != 'pull_request' || {GUARD}"
 HOSTED = re.compile(r"(ubuntu|windows|macos)-[\w.-]+", re.I)
 
 
@@ -25,7 +28,8 @@ def workflow(text):
     """(trigger names, {job name: job}) with every scalar left as the string it was written as."""
     doc = yaml.load(text, Loader=yaml.BaseLoader) or {}
     on = doc.get("on") or []
-    return set([on] if isinstance(on, str) else on), doc.get("jobs") or {}
+    names = [on] if isinstance(on, str) else on
+    return {n.lower() for n in names}, doc.get("jobs") or {}
 
 
 def labels(runs_on):
@@ -47,17 +51,69 @@ def not_self_hosted(text):
     return out
 
 
+def split_top(expr, operator):
+    """The parts of expr around `operator`, outside parentheses and quoted strings."""
+    parts, depth, quoted, start, i = [], 0, False, 0, 0
+    while i < len(expr):
+        c = expr[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted:
+            depth += (c == "(") - (c == ")")
+            if depth == 0 and expr.startswith(operator, i):
+                parts.append(expr[start:i])
+                start = i = i + len(operator)
+                continue
+        i += 1
+    return [p.strip() for p in parts + [expr[start:]]]
+
+
+def wrapped(expr):
+    """True when expr opens with the parenthesis that closes it."""
+    depth, quoted = 0, False
+    for i, c in enumerate(expr):
+        if c == "'":
+            quoted = not quoted
+        elif not quoted:
+            depth += (c == "(") - (c == ")")
+            if depth == 0:
+                return c == ")" and i == len(expr) - 1
+    return False
+
+
+def bare(expr):
+    """expr without `${{ }}` or parentheses that wrap all of it, on one line."""
+    expr = " ".join(expr.split())
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    while wrapped(expr):
+        expr = expr[1:-1].strip()
+    return expr
+
+
+def requires(condition, accepted):
+    """True when the job cannot start unless one of `accepted` holds."""
+    expr = bare(condition)
+    if expr in accepted:
+        return True
+    if len(split_top(expr, "||")) > 1:
+        return False
+    parts = split_top(expr, "&&")
+    return len(parts) > 1 and any(requires(p, accepted) for p in parts)
+
+
 def problems(text):
     triggers, jobs = workflow(text)
     on_target = "pull_request_target" in triggers
-    on_pr = any(t.startswith("pull_request") for t in triggers)
+    reachable = {t for t in triggers if t.startswith("pull_request") or t in ("issue_comment", "workflow_run")}
+    accepted = {GUARD, UNLESS_PULL_REQUEST} if reachable == {"pull_request"} else {GUARD}
     out = []
     for name, job in jobs.items():
         if "uses" not in job and "self-hosted" not in labels(job.get("runs-on")):
             continue
         if on_target:
             out.append(f"{name}: self-hosted job in a pull_request_target workflow")
-        elif on_pr and GUARD not in job.get("if", ""):
+        elif reachable and not requires(job.get("if", ""), accepted):
             out.append(f"{name}: self-hosted job has no same-repo condition")
     return out
 
