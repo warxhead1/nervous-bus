@@ -35,6 +35,10 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # Production time limits would let host load decide what these tests see; the
+    # tests that need a timeout or an expired budget inject it.
+    monkeypatch.setattr(project, "GIT_TIMEOUT_S", 600.0)
+    monkeypatch.setattr(project, "_PROBE_BUDGET_S", 600.0)
     project.cache_clear()
     yield h
     project.cache_clear()
@@ -307,7 +311,7 @@ def test_an_exhausted_probe_budget_is_not_remembered(home, monkeypatch):
     project.cache_clear()
     monkeypatch.setattr(project, "_PROBE_BUDGET_S", -1.0)
     assert project.project_of(cwd) == "solo"
-    monkeypatch.setattr(project, "_PROBE_BUDGET_S", 3.0)
+    monkeypatch.setattr(project, "_PROBE_BUDGET_S", 600.0)
     assert project.project_of(cwd) == "repo-a"
 
 
