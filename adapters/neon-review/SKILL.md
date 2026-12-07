@@ -24,18 +24,22 @@ A branch in rapid development merges once this returns `"verdict": "PASS"`. It b
 
 | Field | Meaning |
 |---|---|
-| `verdict` | `PASS`, `FAIL`, `unparsed` (no final `VERDICT:` line, or PASS without a `COUNTS:` line), or `timeout` |
+| `verdict` | `PASS`, `FAIL`, `unparsed` (no final `VERDICT:` line, or PASS without a `COUNTS:` line), `timeout`, or `stalled` |
 | `reviewer_counts` | the reviewer's own `COUNTS:` tally, which fails a PASS that reports any BLOCKER or HIGH whatever the layout |
 | `findings[]` | `severity` (BLOCKER, HIGH, MEDIUM, NIT), `claim`, `where` (file:line), `fix` |
 | `spec_rows[]` | `row`, `status` (landed, not landed, landed differently), `detail` |
 | `raw_path` | the full review text, kept outside the checkout |
 | `gates` | at `ub` depth, the crap, dry and mutate results the reviewer received |
 
-Exit codes: `0` PASS, `1` FAIL, `unparsed` or `timeout`, `2` usage, `3` agy (or `ub-gate` at `ub` depth) unreachable.
+Exit codes: `0` PASS, `1` FAIL, `unparsed`, `timeout` or `stalled`, `2` usage, `3` agy (or `ub-gate` at `ub` depth) unreachable.
 
 A review that ends with no output is run once more in two cases: headless mode denied a tool call, or the model quota is spent and resets within 15 minutes (`NEON_REVIEW_QUOTA_WAIT_MAX` seconds, `0` turns the wait off). The tool waits for the reset first. Any other empty result is exit `3` at once.
 
-`unparsed` and `timeout` are never a pass. Read `raw_path`, then rerun. A reviewer PASS that lists any BLOCKER or HIGH finding, or whose `COUNTS:` line reports one, is reported as FAIL with a `note`. `findings[]` comes from a layout parser and is best effort, so read `raw_path` when it looks short.
+A run is stalled when its log shows no new model call or shell command, and agy prints nothing, for 10 minutes (`NEON_REVIEW_STALL` seconds, `0` turns it off). A stalled run is run once more. A single command that runs longer than that window counts as a stall, so raise the window for such a review.
+
+agy writes to `agy-<attempt>.stdout`, `.stderr` and `.log` in the work directory while it runs. Read them to see what a live or cut run was doing. The result names the last attempt's files as `agy_stdout`, `agy_stderr` and `agy_log`.
+
+`unparsed`, `timeout` and `stalled` are never a pass. Read `raw_path`, then rerun. A reviewer PASS that lists any BLOCKER or HIGH finding, or whose `COUNTS:` line reports one, is reported as FAIL with a `note`. `findings[]` comes from a layout parser and is best effort, so read `raw_path` when it looks short.
 
 ## The loop
 

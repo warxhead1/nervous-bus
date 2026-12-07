@@ -2,7 +2,7 @@
 """neon-review: adversarial branch review through `agy -p`, as JSON.
 
 JSON on stdout, errors on stderr.
-Exit codes: 0 PASS, 1 negative result (FAIL, unparsed, timeout), 2 usage,
+Exit codes: 0 PASS, 1 negative result (FAIL, unparsed, timeout, stalled), 2 usage,
 3 backend unreachable (agy or, at ub depth, ub-gate missing or failing to start).
 """
 
@@ -38,6 +38,12 @@ def _env_seconds(name: str, default: int, floor: int = 1) -> int:
 GROUP_GRACE_S = 5
 GROUP_DRAIN_S = 5
 MUTATE_TIMEOUT_S = _env_seconds("NEON_REVIEW_MUTATE_TIMEOUT", 900)
+# agy prints its answer only at the end, so progress is read from its log: one of these lines
+# per model call or shell command. 0 turns stall detection off.
+STALL_S = _env_seconds("NEON_REVIEW_STALL", 600, floor=0)
+STALL_POLL_S = 5.0
+MODEL_CALL_MARK = "streamGenerateContent"
+TOOL_RUN_MARK = "[trusted-cli-escape]"
 RUBRIC = Path(__file__).resolve().parent / "rubric.md"
 SEVERITIES = ("BLOCKER", "HIGH", "MEDIUM", "NIT")
 BLOCKING = {"BLOCKER", "HIGH"}
@@ -499,15 +505,72 @@ def write_inputs(repo: Path, base: str, spec: Path | None, work: Path) -> tuple[
     return files, [n for n in names.split("\n") if n]
 
 
-def run_agy(cmd: list[str], repo: Path, timeout: int) -> tuple[str, int, str, bool]:
+def agy_files(work: Path, attempt: int) -> dict[str, Path]:
+    return {f"agy_{name}": work / f"agy-{attempt}.{name}" for name in ("stdout", "stderr", "log")}
+
+
+def _read(path: Path) -> str:
     try:
-        p = run(cmd, repo, timeout)
-        return p.stdout, p.returncode, p.stderr, False
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _progress(files: dict[str, Path]) -> tuple[int, int, int, int]:
+    log = _read(files["agy_log"])
+    return (log.count(MODEL_CALL_MARK), log.count(TOOL_RUN_MARK),
+            _size(files["agy_stdout"]), _size(files["agy_stderr"]))
+
+
+def _watch(p: subprocess.Popen[bytes], files: dict[str, Path], timeout: float) -> str:
+    """Wait for agy. Returns "" when it exits, else "timeout" or "stalled".
+
+    A run counts as stalled only after its log has shown a model call, so a log
+    this tool cannot read leaves the run to its timeout.
+    """
+    poll = min(STALL_POLL_S, STALL_S / 10) if STALL_S else STALL_POLL_S
+    deadline = time.monotonic() + timeout
+    seen, moved = None, time.monotonic()
+    while True:
+        try:
+            p.wait(timeout=max(0.0, min(poll, deadline - time.monotonic())))
+            return ""
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        if now >= deadline:
+            return "timeout"
+        if not STALL_S:
+            continue
+        mark = _progress(files)
+        if mark != seen:
+            seen, moved = mark, now
+        elif mark[0] and now - moved >= STALL_S:
+            return "stalled"
+
+
+def run_agy(cmd: list[str], repo: Path, timeout: int, files: dict[str, Path]) -> tuple[str, int, str, str]:
+    """Run agy with its output going to files from the first byte. Returns (stdout, rc, stderr, cut)."""
+    argv = [*cmd, "--log-file", str(files["agy_log"])]
+    try:
+        with open(files["agy_stdout"], "wb") as out, open(files["agy_stderr"], "wb") as err:
+            p = subprocess.Popen(argv, cwd=repo, stdout=out, stderr=err, start_new_session=True)
     except OSError as e:
-        return "", 127, f"agy could not start: {e}", False
-    except subprocess.TimeoutExpired as e:
-        raw = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        return raw, -1, "", True
+        return "", 127, f"agy could not start: {e}", ""
+    try:
+        cut = _watch(p, files, timeout)
+    finally:
+        # Also after a normal exit: nothing agy started should outlive the review.
+        _end_group(p)
+    p.wait()
+    return _read(files["agy_stdout"]), -1 if cut else p.returncode, _read(files["agy_stderr"]), cut
 
 
 _DENIED_RE = re.compile(r"auto-denied", re.I)
@@ -522,14 +585,16 @@ QUOTA_WAIT_MAX_S = _env_seconds("NEON_REVIEW_QUOTA_WAIT_MAX", 900, floor=0)
 QUOTA_SLACK_S = 2
 
 
-def second_run(ran: tuple[str, int, str, bool]) -> tuple[int, str, str] | None:
-    """(seconds to wait, note for the prompt, reason) when a review with no output is worth one more run.
+def second_run(ran: tuple[str, int, str, str]) -> tuple[int, str, str] | None:
+    """(seconds to wait, note for the prompt, reason) when a review is worth one more run.
 
-    agy prints nothing at all when headless mode denies one tool call, and when the model quota is
-    spent it says how soon the quota resets.
+    A stalled run gets one. So does a run with no output: agy prints nothing at all when headless
+    mode denies one tool call, and when the model quota is spent it says how soon the quota resets.
     """
-    raw, _rc, err, timed_out = ran
-    if timed_out or raw.strip():
+    raw, _rc, err, cut = ran
+    if cut == "stalled":
+        return 0, "", f"agy made no progress for {STALL_S}s"
+    if cut or raw.strip():
         return None
     if _DENIED_RE.search(err):
         return 0, DENIED_RETRY_NOTE, "a denied tool call ended the review with no output"
@@ -632,7 +697,8 @@ def main(argv: list[str] | None = None) -> int:
         prompt = build_prompt(RUBRIC.read_text(), args.depth, args.base, files, repo)
         (work / "prompt.txt").write_text(prompt)
         cmd = ["agy", "-p", prompt, "--model", args.model, "--add-dir", str(work)]
-        ran = run_agy(cmd, repo, args.timeout)
+        live = agy_files(work, 1)
+        ran = run_agy(cmd, repo, args.timeout, live)
         again = second_run(ran)
         if again:
             wait, note, why = again
@@ -640,22 +706,26 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(wait)
             cmd[2] = prompt + note
             (work / "prompt.txt").write_text(cmd[2])
-            ran = run_agy(cmd, repo, args.timeout)
+            live = agy_files(work, 2)
+            ran = run_agy(cmd, repo, args.timeout, live)
     finally:
         remove_new_artifacts(repo, before)
 
-    return finish(args, out_path, work, gates, ran)
+    return finish(args, out_path, work, gates, ran, live)
 
 
-def finish(args: argparse.Namespace, out_path: Path, work: Path, gates: dict[str, Any] | None, ran: tuple[str, int, str, bool]) -> int:
-    raw, rc, err, timed_out = ran
+def finish(args: argparse.Namespace, out_path: Path, work: Path, gates: dict[str, Any] | None,
+           ran: tuple[str, int, str, str], live: dict[str, Path]) -> int:
+    raw, rc, err, cut = ran
     out_path.write_text(raw)
     meta: dict[str, Any] = {"depth": args.depth, "model": args.model, "raw_path": str(out_path), "work_dir": str(work)}
+    meta.update({name: str(path) for name, path in live.items()})
     if gates is not None:
         meta["gates"] = gates
-    if timed_out:
-        sys.stderr.write(f"neon-review: agy exceeded {args.timeout}s\n")
-        emit({"verdict": "timeout", "findings": [], "spec_rows": [], **meta})
+    if cut:
+        why = f"agy exceeded {args.timeout}s" if cut == "timeout" else f"agy made no progress for {STALL_S}s, on its last run"
+        sys.stderr.write(f"neon-review: {why}; see {live['agy_log']} and {live['agy_stderr']}\n")
+        emit({"verdict": cut, "findings": [], "spec_rows": [], **meta})
         return EXIT_NEGATIVE
     if not raw.strip():
         return fail(EXIT_UNREACHABLE, f"agy exited {rc} with no output: {err.strip()[-500:]}", **meta)
