@@ -1284,6 +1284,93 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
         with self.assertRaises(jsonschema.ValidationError):
             validator.validate({**base, "media": [f"hearth-media://{'A' * 64}"]})
 
+DECISION_BULLETS = [
+    "Ratify the open thread in `hub/index.html` under Threads: option A, which I recommend, or option B.",
+    "Decide where this repo's remote lives. The commit is local only until one exists.",
+    "Decide whether to publish the bundle. I built it and did not promote it.",
+    "Rule on D23 before the lane lands: either its splash hits walls only, or creeps may damage towers (docs/DECISIONS.md:137).",
+    "Does your company have more than 3 people? If so, the tool needs a paid licence.",
+    "Should I disable the upstream workflows and replace them with one self-hosted workflow",
+    "Pick the canonical branch: `wave-a` (has the rival code) or `wave-b` (has the fixes).",
+    "Accept the measured median of 14,147, or add a third act.",
+    "Three calls in `design.md` \u00a74 await a ruling: what the rival does, and how turn mode carries over.",
+    "Is the interview still on 2026-11-23? The order assumes it is.",
+    "Which bind should the service keep? The unit binds a LAN address.",
+    "Choose the launch region.",
+    "Tell me whether the old tree can go.",
+    "**Decide** whether the service gets a larger memory limit.",
+    "Merge #12 over the red check, or have me fix that test first: https://github.com/o/r/pull/12",
+    "Approve the larger limit or keep the current one.",
+]
+ERRAND_BULLETS = [
+    "Reset the GPU driver (reboot or reload the module, needs root, #1424).",
+    "Press pause or an arrow on the phone remote during the show, so I can confirm the remote-key fix.",
+    "Tell me when I can install the updated TV app (it cuts the stream for about 10 seconds).",
+    "deploy #946 (merged), then check the atlas on desktop and phone.",
+    "Look at `sheet-390.png` against `today-390.png`.",
+    "Retype `mergeIntervals` from memory in the Arena tonight.",
+    "For the live canary only: create `LIVE_APPROVED` in the sleeve folder and set `ALLOW_LIVE=1`.",
+    "Accept the model licence: https://example.com/licence?tab=terms",
+    "Sign in to the registrar once: https://example.com/login",
+    "Approve the sandbox prompt in the terminal.",
+]
+DECIDED_BULLETS = [
+    "dec-0123abcd",
+    "Rule on the horde format: dec-0123abcd",
+    "Decide the repo home: hearth://decisions/dec-0123abcd",
+]
+
+
+class DecisionShape(unittest.TestCase):
+    def test_decision_bullets_are_shaped(self):
+        for b in DECISION_BULLETS:
+            with self.subTest(b=b):
+                self.assertTrue(ny.is_decision_shaped(b))
+                self.assertFalse(ny.has_decision_id(b))
+
+    def test_errand_bullets_are_not_shaped(self):
+        for b in ERRAND_BULLETS:
+            with self.subTest(b=b):
+                self.assertFalse(ny.is_decision_shaped(b))
+
+    def test_named_decisions_do_not_block(self):
+        for b in DECIDED_BULLETS:
+            with self.subTest(b=b):
+                self.assertTrue(ny.has_decision_id(b))
+
+
+class DecisionHook(unittest.TestCase):
+    setUp = Hook.setUp
+    tearDown = Hook.tearDown
+    run_hook = Hook.run_hook
+
+    def stop(self, bullet, uid="u1"):
+        return self.run_hook(user("go", uid), tool_use(), tool_result(),
+                             text(f"**Needs you:**\n- {bullet}"))
+
+    def test_decision_bullet_blocks_once_with_new_reason(self):
+        out = self.stop(DECISION_BULLETS[11])
+        self.assertEqual(out["decision"], "block")
+        self.assertEqual(out["reason"], ny.DECISION_BLOCK_REASON)
+        self.assertIn("hearth-ask post", out["reason"])
+        self.assertIsNone(self.stop(DECISION_BULLETS[11]))
+        self.assertEqual(ny.load()[0]["items"], [DECISION_BULLETS[11]])
+
+    def test_choice_bullet_keeps_choice_reason(self):
+        out = self.stop('reply "A" or "B"')
+        self.assertEqual(out["reason"], ny.CHOICE_BLOCK_REASON)
+
+    def test_errand_bullet_upserts_without_block(self):
+        self.assertIsNone(self.stop(ERRAND_BULLETS[9]))
+        self.assertEqual([e["items"] for e in ny.load()], [[ERRAND_BULLETS[9]]])
+
+    def test_decision_with_id_passes(self):
+        self.assertIsNone(self.stop(DECIDED_BULLETS[1]))
+
+    def test_nothing_passes(self):
+        self.assertIsNone(self.run_hook(user("go"), tool_use(), tool_result(),
+                                        text("**Needs you:** nothing")))
+
 
 if __name__ == "__main__":
     unittest.main()

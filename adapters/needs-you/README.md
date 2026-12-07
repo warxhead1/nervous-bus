@@ -6,8 +6,11 @@ full turn output.
 Every Claude Code turn ends with a `**Needs you:**` block (rule in `~/.claude/CLAUDE.md`). The
 Stop hook `needs_you.py hook` reads it, upserts an `errand` decision (`ny-<session_id>`) in Hearth
 via `POST /api/decisions`, and publishes `agent.attention.v1` on the bus. A turn that used tools
-but ended without the block is sent back once to add it. A choice-shaped bullet without a Hearth
-decision id is also sent back once so the agent posts a real choice card with `hearth-ask post`;
+but ended without the block is sent back once to add it. A choice-shaped or decision-shaped bullet (a question, or a decide, rule on, pick, choose, ratify,
+or accept/approve/merge-or request) without a Hearth decision id is also sent back once so the agent
+posts a card with options and a recommendation, or a question card, with `hearth-ask post`. An action
+only the owner can do stays as text and is harvested as an errand. URLs and code spans are ignored when
+looking for a question mark;
 if it still harvests as an errand, local image/video paths (`png`, `jpg`, `webp`, `gif`, `mp4`)
 named in the bullet or final reply are uploaded in a detached worker via `hearth-ask media` and
 re-posted onto `ny-<session_id>` with `media` (up to 8), keeping the full Stop hook deadline for
