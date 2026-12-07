@@ -127,6 +127,12 @@ CHOICE_BLOCK_REASON = (
     "(hearth-ask uploads local files). Then name the returned decision id in the "
     "'**Needs you:**' block."
 )
+DECISION_BLOCK_REASON = (
+    "This Needs-you item asks for a ruling in prose, so the phone queue shows it with "
+    "no buttons. Post it with `hearth-ask post` as a card with options and your "
+    "recommendation, or as a question card, then name the returned decision id in the "
+    "'**Needs you:**' block. An action only the user can do stays as plain text."
+)
 
 
 def unstretch(text: str) -> str:
@@ -166,6 +172,32 @@ def is_choice_shaped(item: str) -> bool:
         or _REPLY_OR_RE.search(item)
         or _PICK_OR_RE.search(item)
         or _QUOTED_OR_RE.search(item)
+    )
+
+
+_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+_URL_RE = re.compile(r"(?:https?|hearth|file)://[^\s<>)\]]+", re.I)
+_DECISION_LEAD_RE = re.compile(
+    r"^\W*(?:decide|ratify|rule\s+on|pick|choose|tell\s+me\s+whether|"
+    r"should\s+(?:i|we)|whether|which)\b",
+    re.I,
+)
+_AWAITS_RULING_RE = re.compile(r"\bawaits?\s+(?:a|an|your)\s+(?:ruling|decision)\b", re.I)
+_VERDICT_OR_RE = re.compile(r"^\W*(?:accept|approve|merge)\b[^.!?\n]*\bor\b", re.I)
+
+
+def is_decision_shaped(item: str) -> bool:
+    """True when a Needs-you bullet asks the owner to rule on something: a choice,
+    a question, or a decision verb. URLs and code spans are ignored, so a query
+    string or an inline token never counts as a question."""
+    if is_choice_shaped(item):
+        return True
+    text = _CODE_SPAN_RE.sub(" ", _URL_RE.sub(" ", item)).replace("*", "")
+    return bool(
+        "?" in text
+        or _DECISION_LEAD_RE.search(text)
+        or _AWAITS_RULING_RE.search(text)
+        or _VERDICT_OR_RE.search(text)
     )
 
 
@@ -1039,10 +1071,12 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
             return None
         log("block_missing", data, tail=reply[-160:])
         return {"decision": "block", "reason": BLOCK_REASON}
-    if items and any(is_choice_shaped(i) and not has_decision_id(i) for i in items):
+    if items and any(is_decision_shaped(i) and not has_decision_id(i) for i in items):
         if not already_blocked(session_id, turn_id or reply[-200:]):
-            log("block_choice", data, tail=reply[-160:])
-            return {"decision": "block", "reason": CHOICE_BLOCK_REASON}
+            choice = any(is_choice_shaped(i) and not has_decision_id(i) for i in items)
+            log("block_choice" if choice else "block_decision", data, tail=reply[-160:])
+            return {"decision": "block",
+                    "reason": CHOICE_BLOCK_REASON if choice else DECISION_BLOCK_REASON}
     if items:
         items = drop_pointer_items(items, _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT))
         if not items:
