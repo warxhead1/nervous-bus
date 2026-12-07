@@ -1367,6 +1367,16 @@ DECISION_BULLETS = [
     "**Decide** whether the service gets a larger memory limit.",
     "Merge #12 over the red check, or have me fix that test first: https://github.com/o/r/pull/12",
     "Approve the larger limit or keep the current one.",
+    "Confirm that the old tree can go.",
+    "Let me know if I should delete the old branch.",
+    "Do you want the cheaper plan",
+    "OK to delete the old branch",
+    "Review the screenshot and say which layout you prefer.",
+    "I need a call on the cache size before I continue.",
+    "Two options are open and I recommend the first.",
+    "Accept the measured median of 14.5, or add a third act.",
+    "Approve config.yaml or keep the current one.",
+    "Check `https://example.com/foo` is that right? See `bar`.",
 ]
 ERRAND_BULLETS = [
     "Reset the GPU driver (reboot or reload the module, needs root, #1424).",
@@ -1379,6 +1389,24 @@ ERRAND_BULLETS = [
     "Accept the model licence: https://example.com/licence?tab=terms",
     "Sign in to the registrar once: https://example.com/login",
     "Approve the sandbox prompt in the terminal.",
+    "Pick up the parcel at the door.",
+    "Check `https://example.com/foo` and run `foo?bar`.",
+    "Confirm the two-factor prompt on your phone.",
+    "Let me know when the download finishes.",
+    "Review the screenshot at `out/sheet.png`.",
+    "Approve version 2.1 of the licence in the vendor portal.",
+    "Open the door for the technician, or leave the key under the mat.",
+    "Picking up the parcel at the door.",
+    "Pickup the parcel at the door.",
+    "Should install the updated TV app.",
+    "OK today: reboot the router.",
+    "Confirm iframe loads on mobile.",
+    "Decided to keep the old branch; push when ready.",
+    "Ratifying is done; restart the service.",
+    "Rule one out and restart the service.",
+    "Choosers screen on the TV is stuck.",
+    "Whichever TV is free, restart it.",
+    "Do youtube login on the TV.",
 ]
 DECIDED_BULLETS = [
     "dec-0123abcd",
@@ -1432,6 +1460,17 @@ class DecisionHook(unittest.TestCase):
 
     def test_decision_with_id_passes(self):
         self.assertIsNone(self.stop(DECIDED_BULLETS[1]))
+
+    def stop_many(self, *bullets):
+        return self.run_hook(user("go"), tool_use(), tool_result(),
+                             text("**Needs you:**\n" + "\n".join(f"- {b}" for b in bullets)))
+
+    def test_id_bullet_beside_errand_passes(self):
+        self.assertIsNone(self.stop_many(DECIDED_BULLETS[1], ERRAND_BULLETS[9]))
+
+    def test_id_bullet_beside_bare_decision_blocks(self):
+        out = self.stop_many(DECIDED_BULLETS[1], DECISION_BULLETS[11])
+        self.assertEqual(out["reason"], ny.DECISION_BLOCK_REASON)
 
     def test_nothing_passes(self):
         self.assertIsNone(self.run_hook(user("go"), tool_use(), tool_result(),
