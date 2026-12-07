@@ -38,6 +38,8 @@ Kill switch: NEEDS_YOU_DISABLE=1.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -64,6 +66,7 @@ SLUG_MAX = 32
 HOOK_TIMEOUT = 0.2
 CLI_TIMEOUT = 2.0
 MEDIA_UPLOAD_TIMEOUT = 15.0
+LATEST_KEEP_S = MEDIA_UPLOAD_TIMEOUT + 3600  # no uploader that could read it lives longer
 MIGRATE_MAX_AGE_DAYS = 7.0
 
 HEADER_RE = re.compile(
@@ -338,20 +341,47 @@ def cmd_upload_media(session_id: str, timeout: float = MEDIA_UPLOAD_TIMEOUT) -> 
         return 0
     ts = entry.get("ts")
     media_uris, media_error = upload_local_media(pending, timeout=timeout)
+    with card_lock():
+        _post_media(session_id, ts, media_uris, media_error)
+    return 0
+
+
+def _post_media(session_id: str, ts: float | None, media_uris: list[str], media_error: str | None) -> None:
+    path = SESSIONS / f"{session_id}.json"
     try:
         current = json.loads(path.read_text())
     except (OSError, ValueError):
-        return 0
+        return
     if current.get("ts") != ts or not current.get("items") or current.get("acked"):
-        return 0
+        return
+    if not current.get("pending_media"):  # another uploader already finished this turn
+        return
+    if current.get("synced"):  # answered or dismissed on another surface: do not reopen it
+        did = urllib.parse.quote(decision_id_for(session_id), safe="")
+        st, row = _HearthClient(timeout=CLI_TIMEOUT).get(f"/api/decisions/{did}")
+        status = row.get("status") if st == 200 and isinstance(row, dict) else None
+        if status != "pending":  # unconfirmed is not pending: a post could reopen the card
+            if status and (read_latest(session_id) or current).get("ts") == ts:
+                prune_entry(session_id)
+            return
+    if (read_latest(session_id) or current).get("ts") != ts:
+        return
     updated = {k: v for k, v in current.items() if k != "pending_media"}
     if media_uris:
         updated["media"] = media_uris
         updated.pop("media_error", None)
     elif media_error:
         updated["media_error"] = media_error
-    sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
-    return 0
+    posted = sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
+    if current.get("synced") and posted in ("error_http", "cached_offline"):
+        write_entry(current)  # the card has its text; a replay later could reopen it
+    # A later turn or an ack can land while that post is in flight, and the post then
+    # overwrote it, in Hearth and in the cache. Put the newer state back.
+    while (latest := read_latest(session_id)) and latest.get("ts") != ts:
+        ts = latest.get("ts")
+        status = sync_entry_to_hearth(latest, timeout=CLI_TIMEOUT)
+        if status != "fallback_kind" and latest.get("items") and latest.get("pending_media"):
+            spawn_media_upload(session_id)
 
 
 def prose_path_hint(session_id: str, items: list[str]) -> None:
@@ -661,12 +691,35 @@ def bind(session_id: str, cwd: str, turn: str = "", transcript: str = "") -> Non
         pass
 
 
-def write_entry(entry: dict) -> None:
+def write_entry(entry: dict, suffix: str = "json") -> None:
     SESSIONS.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=SESSIONS, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(entry, f)
-    os.replace(tmp, SESSIONS / f"{entry['session_id']}.json")
+    os.replace(tmp, SESSIONS / f"{entry['session_id']}.{suffix}")
+
+
+@contextlib.contextmanager
+def card_lock():
+    """An ack and the media uploader take turns, so neither posts over the other. The Stop
+    hook never takes it: it records its intent with write_latest and does not wait."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / "cards.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def write_latest(entry: dict) -> None:
+    """What the session's card should now say, written before Hearth is told, so a media
+    uploader whose own post is in flight can see that it was overtaken."""
+    write_entry(entry, "latest")
+
+
+def read_latest(session_id: str) -> dict | None:
+    try:
+        return json.loads((SESSIONS / f"{session_id}.latest").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def prune_entry(session_id: str) -> None:
@@ -1108,6 +1161,7 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
                 local_media = []
             else:
                 entry["pending_media"] = local_media
+    write_latest(entry)
     sync_status = sync_entry_to_hearth(entry, timeout=HOOK_TIMEOUT)
     if local_media and sync_status != "fallback_kind":
         spawn_media_upload(session_id)
@@ -1136,6 +1190,10 @@ def load(include_acked: bool = False) -> list[dict]:
 def _prune_settled_cache(pending_ids: set[str]) -> None:
     if not SESSIONS.is_dir():
         return
+    for f in SESSIONS.glob("*.latest"):
+        with contextlib.suppress(OSError):
+            if time.time() - f.stat().st_mtime > LATEST_KEEP_S:
+                f.unlink()
     for f in SESSIONS.glob("*.json"):
         try:
             e = json.loads(f.read_text())
@@ -1274,19 +1332,16 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
         # open, so the answering surface can say so and retry.
         e = targets[0]
         did = e.get("decision_id") or decision_id_for(e["session_id"])
-        outcome, body = hearth_respond(did, answers, via)
-        if outcome == "fallback":
-            if hearth_ack(e["session_id"], answers, e.get("items") or [], via):
+        with card_lock():
+            outcome, body = hearth_respond(did, answers, via)
+            if outcome == "fallback":
+                taken = hearth_ack(e["session_id"], answers, e.get("items") or [], via)
+                outcome = "ok" if taken else "unreachable"
+            if outcome in ("ok", "conflict"):
+                write_latest({**e, "items": [], "ts": time.time()})
                 prune_entry(e["session_id"])
-                print("answered 1")
-                return 0
-            outcome = "unreachable"
         if outcome in ("ok", "conflict"):
-            prune_entry(e["session_id"])
-            if outcome == "conflict":
-                print("already settled")
-            else:
-                print("answered 1")
+            print("already settled" if outcome == "conflict" else "answered 1")
             return 0
         print("hearth unreachable or refused: answer not sent; the ask stays open",
               file=sys.stderr)
@@ -1295,17 +1350,19 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
     failed = 0
     for e in targets:
         did = e.get("decision_id") or decision_id_for(e["session_id"])
-        outcome, _ = hearth_respond(did, None, via)
-        if outcome == "fallback":
-            if hearth_ack(e["session_id"], None, e.get("items") or [], via):
-                outcome = "ok"
+        with card_lock():
+            outcome, _ = hearth_respond(did, None, via)
+            if outcome == "fallback":
+                if hearth_ack(e["session_id"], None, e.get("items") or [], via):
+                    outcome = "ok"
+                else:
+                    outcome = "unreachable"
+            write_latest({**e, "items": [], "ts": time.time()})
+            if outcome in ("ok", "conflict"):
+                prune_entry(e["session_id"])
             else:
-                outcome = "unreachable"
-        if outcome in ("ok", "conflict"):
-            prune_entry(e["session_id"])
-        else:
-            write_entry({**e, "decision_id": did, "acked": True, "acked_via": via, "pending_sync": True})
-            failed += 1
+                write_entry({**e, "decision_id": did, "acked": True, "acked_via": via, "pending_sync": True})
+                failed += 1
     print(f"acked {len(targets)}")
     if failed:
         print(f"hearth unreachable or refused: phone row not cleared for {failed} "
