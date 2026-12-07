@@ -33,6 +33,8 @@ A branch in rapid development merges once this returns `"verdict": "PASS"`. It b
 
 Exit codes: `0` PASS, `1` FAIL, `unparsed` or `timeout`, `2` usage, `3` agy (or `ub-gate` at `ub` depth) unreachable.
 
+A review that ends with no output is run once more in two cases: headless mode denied a tool call, or the model quota is spent and resets within 15 minutes (`NEON_REVIEW_QUOTA_WAIT_MAX` seconds). The tool waits for the reset first. Any other empty result is exit `3` at once.
+
 `unparsed` and `timeout` are never a pass. Read `raw_path`, then rerun. A reviewer PASS that lists any BLOCKER or HIGH finding, or whose `COUNTS:` line reports one, is reported as FAIL with a `note`. `findings[]` comes from a layout parser and is best effort, so read `raw_path` when it looks short.
 
 ## The loop

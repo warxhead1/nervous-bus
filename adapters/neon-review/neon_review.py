@@ -284,7 +284,13 @@ def build_prompt(rubric: str, depth: str, base: str, files: dict[str, Path], rep
         lines.append(f"- spec, issue or brief (list its items as spec rows): {files['spec']}")
     else:
         lines.append("- no spec was given, so report no spec rows.")
-    lines.append("")
+    lines += [
+        "",
+        f"Read only files under the current directory and under {files['diff'].parent}.",
+        "Headless mode denies every other read, and one denied read ends the review with no output.",
+        "When the spec or the code names a path elsewhere, review from the diff and the checkout instead.",
+        "",
+    ]
     if depth == "ub":
         lines += [
             "This is a `ub` depth review.",
@@ -504,6 +510,36 @@ def run_agy(cmd: list[str], repo: Path, timeout: int) -> tuple[str, int, str, bo
         return raw, -1, "", True
 
 
+_DENIED_RE = re.compile(r"auto-denied", re.I)
+DENIED_RETRY_NOTE = (
+    "\nThe previous attempt at this review produced no output: it asked for a file outside those two"
+    " directories and headless mode denied the read. Do not repeat that read.\n"
+)
+_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED.*?Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.S)
+QUOTA_WAIT_MAX_S = _env_seconds("NEON_REVIEW_QUOTA_WAIT_MAX", 900)
+QUOTA_SLACK_S = 2
+
+
+def second_run(ran: tuple[str, int, str, bool]) -> tuple[int, str, str] | None:
+    """(seconds to wait, note for the prompt, reason) when a review with no output is worth one more run.
+
+    agy prints nothing at all when headless mode denies one tool call, and when the model quota is
+    spent it says how soon the quota resets.
+    """
+    raw, _rc, err, timed_out = ran
+    if timed_out or raw.strip():
+        return None
+    if _DENIED_RE.search(err):
+        return 0, DENIED_RETRY_NOTE, "a denied tool call ended the review with no output"
+    m = _QUOTA_RE.search(err)
+    if m and any(m.groups()):
+        h, mi, sec = (int(g or 0) for g in m.groups())
+        wait = h * 3600 + mi * 60 + sec
+        if wait <= QUOTA_WAIT_MAX_S:
+            return wait + QUOTA_SLACK_S, "", f"the model quota resets in {wait}s"
+    return None
+
+
 _COUNTS_RE = re.compile(r"^[\s*_`>#-]*COUNTS:\s*(.*?)[\s*_`]*$", re.I)
 
 
@@ -585,11 +621,19 @@ def main(argv: list[str] | None = None) -> int:
             files["gates"].write_text(json.dumps(gates, indent=2))
         prompt = build_prompt(RUBRIC.read_text(), args.depth, args.base, files, repo)
         (work / "prompt.txt").write_text(prompt)
-        raw, rc, err, timed_out = run_agy(["agy", "-p", prompt, "--model", args.model, "--add-dir", str(work)], repo, args.timeout)
+        cmd = ["agy", "-p", prompt, "--model", args.model, "--add-dir", str(work)]
+        ran = run_agy(cmd, repo, args.timeout)
+        again = second_run(ran)
+        if again:
+            wait, note, why = again
+            sys.stderr.write(f"neon-review: {why}; running the review once more\n")
+            time.sleep(wait)
+            cmd[2] = prompt + note
+            ran = run_agy(cmd, repo, args.timeout)
     finally:
         remove_new_artifacts(repo, before)
 
-    return finish(args, out_path, work, gates, (raw, rc, err, timed_out))
+    return finish(args, out_path, work, gates, ran)
 
 
 def finish(args: argparse.Namespace, out_path: Path, work: Path, gates: dict[str, Any] | None, ran: tuple[str, int, str, bool]) -> int:

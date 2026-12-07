@@ -38,6 +38,17 @@ if mode == "crashpass":
     sys.stdout.write("Reviewed 0 bytes.\nCOUNTS: BLOCKER=0 HIGH=0 MEDIUM=0 NIT=0\nVERDICT: PASS\n"); sys.stderr.write("boom\n"); sys.exit(9)
 if mode == "crash":
     sys.stdout.write("half a review\\n"); sys.stderr.write("boom\\n"); sys.exit(9)
+with open(os.environ["FAKE_LOG"]) as fh:
+    first = sum('"tool": "agy"' in line for line in fh) == 1
+if mode == "silent_once":
+    mode = "silent" if first else "pass"
+if mode == "quota_once":
+    mode = "quota_soon" if first else "pass"
+if mode in ("quota_soon", "quota_far"):
+    resets = "1s" if mode == "quota_soon" else "3h2m"
+    sys.stderr.write("error: Individual quota reached. Resets in %s.\n" % resets)
+    sys.stderr.write('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in %s.","retryable":true}\n' % resets)
+    sys.exit(3)
 if mode == "silent":
     sys.stderr.write("jetski: no output produced, a tool was auto-denied\n"); sys.exit(0)
 if mode == "dead":
@@ -199,6 +210,53 @@ def test_empty_output_with_exit_zero_is_unreachable_and_keeps_stderr(env):
     rc, out, _ = review(env, mode="silent")
     assert rc == 3
     assert "no output" in out["error"] and "auto-denied" in out["error"]
+
+
+def test_review_lost_to_a_denied_tool_runs_once_more_and_returns_its_verdict(env):
+    rc, out, p = review(env, mode="silent_once")
+    assert rc == 0
+    assert out["verdict"] == "PASS"
+    first, second = calls(env, "agy")
+    assert second["argv"][second["argv"].index("-p") + 1].startswith(first["argv"][first["argv"].index("-p") + 1])
+    assert "running the review once more" in p.stderr
+
+
+def test_review_denied_twice_is_unreachable_after_two_runs(env):
+    rc, out, _ = review(env, mode="silent")
+    assert rc == 3
+    assert "auto-denied" in out["error"]
+    assert len(calls(env, "agy")) == 2
+
+
+def test_review_refused_for_quota_waits_for_the_reset_and_returns_its_verdict(env):
+    start = time.monotonic()
+    rc, out, p = review(env, mode="quota_once")
+    assert rc == 0
+    assert out["verdict"] == "PASS"
+    assert len(calls(env, "agy")) == 2
+    assert time.monotonic() - start >= 1
+    assert "the model quota resets in 1s" in p.stderr
+
+
+def test_quota_that_resets_hours_away_is_reported_at_once(env):
+    rc, out, _ = review(env, mode="quota_far")
+    assert rc == 3
+    assert "Resets in 3h2m" in out["error"]
+    assert len(calls(env, "agy")) == 1
+
+
+def test_dead_backend_is_not_run_again(env):
+    rc, _, _ = review(env, mode="dead")
+    assert rc == 3
+    assert len(calls(env, "agy")) == 1
+
+
+def test_prompt_names_the_scratch_directory_as_the_only_other_readable_root(env):
+    review(env)
+    (call,) = calls(env, "agy")
+    prompt = call["argv"][call["argv"].index("-p") + 1]
+    scratch = call["argv"][call["argv"].index("--add-dir") + 1]
+    assert f"Read only files under the current directory and under {scratch}." in prompt
 
 
 def test_pass_with_high_finding_is_overridden_to_fail(env):
