@@ -48,6 +48,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -88,6 +89,13 @@ DECISION_LINK_RE = re.compile(r"hearth://decisions/(?!ny-)[^\s<>]+", re.I)
 # A card's viewer_url. Its id need not start with dec- or src-.
 VIEWER_LINK_RE = re.compile(
     r"https?://[^\s<>()\[\]]*[?&]decision=(?!ny-)([A-Za-z0-9][A-Za-z0-9_.%-]*)", re.I)
+APP_LINK_ID_RE = re.compile(r"hearth://decisions/([A-Za-z0-9][A-Za-z0-9_.%-]*)", re.I)
+# The shape Hearth itself assigns. It stays an id when its card is older than the list.
+ASSIGNED_ID_RE = re.compile(r"dec-[0-9a-f]{32}")
+# A closed code fence. What it quotes is an example, not this turn's block.
+FENCE_RE = re.compile(
+    r"^[ \t]*(?P<fence>(?P<c>[`~])(?P=c){2,})[^`\n]*$.*?^[ \t]*(?P=fence)(?P=c)*[ \t]*$",
+    re.M | re.S)
 # Words joined as every card id is. A block without one is not worth a lookup.
 ID_SHAPED_RE = re.compile(r"[A-Za-z0-9][-_][A-Za-z0-9]")
 LOOKUP_WARNING = ("needs-you: Hearth did not answer, so only dec- and src- ids were "
@@ -188,26 +196,36 @@ def has_decision_id(item: str) -> bool:
                 or VIEWER_LINK_RE.search(item))
 
 
+def app_link_ids(item: str) -> list[str]:
+    return [urllib.parse.unquote(m.group(1).rstrip(".")) for m in APP_LINK_ID_RE.finditer(item)]
+
+
 def named_ids(item: str, cards: dict[str, dict] | None) -> list[str]:
-    """The decision ids a bullet writes out: dec-/src- by shape, any other id Hearth holds."""
+    """The decision ids a bullet writes out or app-links. When Hearth answered, only
+    ids it holds or assigns count. When it did not, any dec-/src- shape does."""
     prose = _URL_RE.sub(" ", item)
+    app = app_link_ids(item)
     refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(prose)]
-    refs += [
-        ref for ref in cards or {}
-        if ref in prose and not ref.startswith("ny-")
-        and re.search(rf"(?<![A-Za-z0-9_/-]){re.escape(ref)}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", prose)
-    ]
-    return list(dict.fromkeys(refs))
+    refs += [r for r in app if DECISION_ID_RE.fullmatch(r)]
+    if cards is not None:
+        refs = [r for r in refs if r in cards or ASSIGNED_ID_RE.fullmatch(r)]
+        refs += [
+            ref for ref in cards
+            if ref in app or ref in prose
+            and re.search(rf"(?<![A-Za-z0-9_/-]){re.escape(ref)}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", prose)
+        ]
+    return [r for r in dict.fromkeys(refs) if not r.startswith("ny-")]
 
 
 def unlinked_ids(item: str, cards: dict[str, dict] | None) -> list[str]:
-    """The ids a bullet names without a link to their card."""
+    """The ids a bullet names without their card's viewer link. No other URL that
+    happens to hold the id opens the card, and neither does an app link."""
     urls = _URL_RE.findall(item)
+    linked = {urllib.parse.unquote(m.group(1).rstrip(".")) for m in VIEWER_LINK_RE.finditer(item)}
     out = []
     for ref in named_ids(item, cards):
-        carried = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])")
         viewer = ((cards or {}).get(ref) or {}).get("viewer_url")
-        if not any(u == viewer or carried.search(urllib.parse.unquote(u)) for u in urls):
+        if ref not in linked and viewer not in urls:
             out.append(ref)
     return out
 
@@ -266,7 +284,7 @@ def decision_refs(item: str) -> list[str]:
     """Decision ids an item names: dec-/src- ids, hearth://decisions/ links, and
     backticked hyphenated tokens (`growth-gap-adc1d857`). ny- ids are excluded."""
     refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(item)]
-    refs += [m.group(0).split("/decisions/", 1)[1].rstrip(".,;:>") for m in DECISION_LINK_RE.finditer(item)]
+    refs += app_link_ids(item)
     refs += [urllib.parse.unquote(m.group(1).rstrip(".")) for m in VIEWER_LINK_RE.finditer(item)]
     refs += _TICKED_ID_RE.findall(item)
     out: list[str] = []
@@ -279,9 +297,10 @@ def decision_refs(item: str) -> list[str]:
 def fetch_cards(client) -> dict[str, dict] | None:
     """Hearth's recent decisions by id, in one request; None when it cannot say."""
     st, body = client.get("/api/decisions")
-    if st != 200 or not isinstance(body, dict):
+    rows = body.get("decisions") if st == 200 and isinstance(body, dict) else None
+    if not isinstance(rows, list):
         return None
-    return {str(r["decision_id"]): r for r in body.get("decisions") or []
+    return {str(r["decision_id"]): r for r in rows
             if isinstance(r, dict) and r.get("decision_id")}
 
 
@@ -476,7 +495,7 @@ def extract(reply: str) -> list[str] | None:
 
 def bullets(reply: str) -> list[str] | None:
     """The block's items as written, before link_item adds links of its own."""
-    lines = unstretch(reply).splitlines()
+    lines = FENCE_RE.sub("```", unstretch(reply)).splitlines()
     start = None
     for i, line in enumerate(lines):
         if HEADER_RE.match(line):
@@ -961,6 +980,20 @@ class _HearthClient:
 
     def _raw(self, method: str, url: str, body: dict | None, token: str | None,
              timeout: float) -> tuple[int | None, dict | None]:
+        if self.deadline is None:
+            return self._exchange(method, url, body, token, timeout)
+        # A socket timeout limits one wait, so a server that drips bytes never trips
+        # it. Under a budget, give up on the whole exchange.
+        done: list[tuple[int | None, dict | None]] = []
+        worker = threading.Thread(
+            target=lambda: done.append(self._exchange(method, url, body, token, timeout)),
+            daemon=True)
+        worker.start()
+        worker.join(timeout)
+        return done[0] if done else (None, None)
+
+    def _exchange(self, method: str, url: str, body: dict | None, token: str | None,
+                  timeout: float) -> tuple[int | None, dict | None]:
         headers = {"Accept": "application/json"}
         data = None
         if body is not None:

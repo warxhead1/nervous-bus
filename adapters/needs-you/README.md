@@ -10,9 +10,12 @@ but ended without the block is sent back once to add it. A choice-shaped or deci
 or accept/approve/merge-or request) without a Hearth decision id is also sent back once so the agent
 posts a card with options and a recommendation, or a question card, with `hearth-ask post`. A bullet
 that names a card by id with no link to that card is sent back once too, with the line to paste: the
-card's title as a markdown link to its `viewer_url`. A terminal cannot open an id. Any id Hearth
-holds counts, from one read of its decision list, made only when the block holds a joined word such
-as `a-b`. When Hearth does not answer, only `dec-` and `src-` ids are checked. An
+card's title as a markdown link to its `viewer_url`. A terminal cannot open an id. Only that URL,
+or one whose `decision` query value is the id, counts. A `hearth://` app link alone does not.
+An id counts when Hearth holds it, or when it has the `dec-` plus 32 hex digits shape that Hearth
+assigns. Hearth is read once, under one deadline for the whole exchange, and only when the block
+holds a joined word such as `a-b`. When it does not answer, every `dec-` and `src-` id is checked.
+A block inside a code fence is not the block. An
 action only the owner can do stays as text and is harvested as an errand. URLs and code spans are ignored when
 looking for a question mark;
 if it still harvests as an errand, local image/video paths (`png`, `jpg`, `webp`, `gif`, `mp4`)

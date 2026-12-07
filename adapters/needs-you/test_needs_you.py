@@ -2,6 +2,7 @@ import fcntl
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
@@ -87,6 +88,20 @@ class Extract(unittest.TestCase):
         r = "**Needs you:** nothing\n\nlater\n**Needs you:**\n\n- a\n- b\nTrailing prose\n- not this"
         self.assertEqual(ny.extract(r), ["a", "b"])
 
+    def test_a_block_inside_a_code_fence_is_not_the_block(self):
+        block = "**Needs you:**\n- sample"
+        for fence in ("```", "```text", "~~~", "````"):
+            with self.subTest(fence=fence):
+                quoted = f"{fence}\n{block}\n{fence.rstrip('text')}"
+                self.assertIsNone(ny.extract(quoted))
+                self.assertEqual(ny.extract(f"**Needs you:** nothing\n\n{quoted}"), [])
+                self.assertEqual(ny.extract(f"{quoted}\n\n**Needs you:**\n- real"), ["real"])
+
+    def test_a_stray_fence_marker_does_not_hide_the_block(self):
+        for stray in ("```", "```inline``` code"):
+            with self.subTest(stray=stray):
+                self.assertEqual(ny.extract(f"{stray}\n**Needs you:**\n- real"), ["real"])
+
     def test_stretch_markup_resolved(self):
         r = "**Needs you:**\n- {{merge|merge PR #5 after {{CI|the CI rerun}}}}"
         self.assertEqual(ny.extract(r), ["merge PR #5 after the CI rerun"])
@@ -95,6 +110,7 @@ class Extract(unittest.TestCase):
 class Hook(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = mock.patch.object(ny, "SESSIONS", self.tmp / "sessions")
         self.home.start()
         self.logdir = mock.patch.object(ny, "HOME", self.tmp)
@@ -479,7 +495,8 @@ class CacheFromTranscript(unittest.TestCase):
 class _FakeHearth:
     """In-process fake Hearth /api/decisions server for integration tests."""
 
-    def __init__(self, *, reject_errand: bool = False, reject_upsert: bool = False, hang_s: float = 0.0):
+    def __init__(self, *, reject_errand: bool = False, reject_upsert: bool = False, hang_s: float = 0.0,
+                 drip: str = "", drip_s: float = 0.0, list_payload: dict | None = None):
         self.reject_errand = reject_errand
         self.reject_upsert = reject_upsert
         self.hang_s = hang_s
@@ -489,11 +506,27 @@ class _FakeHearth:
         self._closed = threading.Event()
         parent = self
 
+        def trickle(handler):
+            """A body that arrives one byte at a time, for six seconds."""
+            handler.send_response(200)
+            handler.send_header("Content-Length", "1000")
+            handler.end_headers()
+            try:
+                for _ in range(int(6 / drip_s)):
+                    if parent._closed.wait(drip_s):
+                        return
+                    handler.wfile.write(b" ")
+            except OSError:
+                pass
+
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
                 pass
 
             def _send(self, code: int, payload: dict):
+                if self.command == drip:
+                    trickle(self)
+                    return
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -514,6 +547,9 @@ class _FakeHearth:
                         self._send(200, row)
                     return
                 if self.path.startswith("/api/decisions"):
+                    if list_payload is not None:
+                        self._send(200, list_payload)
+                        return
                     rows = list(parent.decisions.values())
                     if "status=pending" in self.path:
                         rows = [r for r in rows if r.get("status") == "pending"]
@@ -613,6 +649,7 @@ class _FakeHearth:
 class FakeHearthDecisions(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.patches = [
             mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
             mock.patch.object(ny, "HOME", self.tmp),
@@ -1011,6 +1048,7 @@ class FakeHearthDecisions(unittest.TestCase):
 class ChoiceDetectionAndMedia(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.patches = [
             mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
             mock.patch.object(ny, "HOME", self.tmp),
@@ -1414,6 +1452,10 @@ ERRAND_BULLETS = [
 ]
 DECIDED_BULLETS = [
     "[Horde format](https://hearth.example/?view=decisions&decision=dec-0123abcd)",
+    "Decide the repo home: https://hearth.example/?view=decisions&decision=dec-0123abcd",
+    "[Repo home](https://hearth.example/?decision=dec-0123abcd) <hearth://decisions/dec-0123abcd>",
+]
+APP_LINK_BULLETS = [
     "Decide the repo home: hearth://decisions/dec-0123abcd",
     "[Repo home](hearth://decisions/dec-0123abcd)",
 ]
@@ -1585,9 +1627,93 @@ class DecisionLink(unittest.TestCase):
         out = self.stop_many(DECIDED_BULLETS[0], DECISION_BULLETS[11])
         self.assertEqual(out["reason"], ny.DECISION_BLOCK_REASON)
 
+    def assert_sent_back(self, *bullets):
+        for bullet in bullets:
+            with self.subTest(bullet=bullet):
+                out = self.stop(bullet, uid=bullet)
+                self.assertTrue(out and out["reason"].startswith(ny.LINK_BLOCK_REASON), out)
+
+    def assert_passes(self, *bullets):
+        for bullet in bullets:
+            with self.subTest(bullet=bullet):
+                self.assertIsNone(self.stop(bullet, uid=bullet))
+
+    def test_an_app_link_alone_is_not_the_card_link(self):
+        self.assert_sent_back(*APP_LINK_BULLETS)  # Hearth unreachable
+        self.serve(**{"dec-0123abcd": {}, "repo-home-7": {}})
+        self.assert_sent_back(*(f"{b} " for b in APP_LINK_BULLETS),
+                              "[x](hearth://decisions/repo-home-7)")
+
+    def test_hearth_up_an_id_it_does_not_hold_passes(self):
+        self.serve(**{"repo-home-7": {}})
+        self.assert_passes("Move src-v2 into lib by hand.", "Rename the dec-2026 folder by hand.",
+                           "Run the dec-0123abcd script by hand.",
+                           "Open hearth://decisions/dec-0123abcd on the tablet.")
+
+    def test_an_assigned_id_older_than_the_list_still_counts(self):
+        self.serve(**{"repo-home-7": {}})
+        self.assert_sent_back("dec-" + "0123456789abcdef" * 2)
+
+    def test_another_url_that_holds_the_id_is_not_the_card_link(self):
+        self.serve(**{"repo-home-7": {"viewer_url": VIEWER + "repo-home-7"}, "dec-0123abcd": {}})
+        self.assert_sent_back(
+            "repo-home-7 [see](https://example.com/o/r/tree/repo-home-7)",
+            "dec-0123abcd [see](https://example.com/issues?q=dec-0123abcd)",
+            "repo-home-7 file:///srv/notes/repo-home-7.md")
+
+    def test_the_cards_own_viewer_url_counts_whatever_its_shape(self):
+        url = "https://hearth.example/cards/7"
+        self.serve(**{"repo-home-7": {"viewer_url": url}})
+        self.assert_passes(f"repo-home-7: [Repo home]({url})")
+
+    def test_a_needs_you_card_is_never_asked_for(self):
+        self.serve(**{"ny-other-session": {}})
+        self.assert_passes("Clear ny-other-session by hand.",
+                           "Open hearth://decisions/ny-other-session on the tablet.")
+
+    def test_an_answer_without_a_list_is_no_answer(self):
+        srv = _FakeHearth(list_payload={})
+        self.addCleanup(srv.close)
+        with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url}), \
+                mock.patch.object(ny, "LOOKUP_TIMEOUT", 10.0), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assert_sent_back("dec-0123abcd")
+        self.assertIn(ny.LOOKUP_WARNING, err.getvalue())
+
     def test_an_app_link_written_as_markdown_keeps_its_title(self):
         self.assertEqual(ny.link_item("[Repo home](hearth://decisions/dec-9)"),
                          "Repo home <hearth://decisions/dec-9>")
+
+
+class DrippingHearth(unittest.TestCase):
+    """The real budgets, against a server that never trips a socket timeout."""
+
+    setUp = Hook.setUp
+    tearDown = Hook.tearDown
+    run_hook = Hook.run_hook
+    stop = DecisionHook.stop
+
+    def timed_stop(self, bullet, **drip):
+        srv = _FakeHearth(**drip)
+        self.addCleanup(srv.close)
+        with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url}), \
+                mock.patch.object(ny, "HOOK_TIMEOUT", REAL_HOOK_TIMEOUT), \
+                mock.patch.object(ny, "project_of", return_value="p"), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            start = time.monotonic()
+            self.assertIsNone(self.stop(bullet))
+            return time.monotonic() - start, err.getvalue()
+
+    def test_a_dripping_list_is_given_up_at_the_lookup_budget(self):
+        took, err = self.timed_stop("Merge branch repo-home-7 by hand.", drip="GET", drip_s=0.5)
+        self.assertGreaterEqual(took, 1.4)
+        self.assertLess(took, 2.0)
+        self.assertIn(ny.LOOKUP_WARNING, err)
+
+    def test_a_dripping_write_is_given_up_too(self):
+        took, _ = self.timed_stop("Mint the token", drip="POST", drip_s=0.05)
+        self.assertLess(took, 2.0)
+        self.assertEqual([e["items"] for e in ny.load()], [["Mint the token"]])
 
 
 class UploaderOvertaken(unittest.TestCase):
@@ -1597,6 +1723,7 @@ class UploaderOvertaken(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.srv = _FakeHearth()
         self.addCleanup(self.srv.close)
         self.turns = 0
