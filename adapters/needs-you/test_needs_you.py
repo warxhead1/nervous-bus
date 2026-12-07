@@ -1,6 +1,8 @@
+import fcntl
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -1061,6 +1063,14 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
                   mock.patch.object(ny, "spawn_media_upload", tracked)):
             p.start()
             self.addCleanup(p.stop)
+        self.addCleanup(self._reap_uploaders)
+
+    def _reap_uploaders(self):
+        """After a failed assertion, end what is still running and release its handle."""
+        for child in filter(None, self.uploaders):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
 
     def _join_uploader(self):
         self.assertEqual(self.uploaders.pop().wait(timeout=HANG_S), 0)
@@ -1426,6 +1436,197 @@ class DecisionHook(unittest.TestCase):
     def test_nothing_passes(self):
         self.assertIsNone(self.run_hook(user("go"), tool_use(), tool_result(),
                                         text("**Needs you:** nothing")))
+
+
+class UploaderOvertaken(unittest.TestCase):
+    """Something settles or replaces the card while the media uploader is at work."""
+
+    URI = "hearth-media://" + "a" * 64
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.srv = _FakeHearth()
+        self.addCleanup(self.srv.close)
+        self.turns = 0
+        for p in (
+            mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
+            mock.patch.object(ny, "HOME", self.tmp),
+            mock.patch.object(ny, "NAMES", self.tmp / "names"),
+            mock.patch.object(ny, "BINDINGS", self.tmp / "bindings"),
+            mock.patch.object(ny, "publish"),
+            mock.patch.object(ny, "project_of", return_value="demo"),
+            mock.patch.object(ny.shutil, "which", return_value="/bin/true"),
+            mock.patch.dict(os.environ, {"HEARTH_API_URL": self.srv.url, "HEARTH_API_TOKEN": "tok"}),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        spawn = mock.patch.object(ny, "spawn_media_upload")
+        self.spawned = spawn.start()
+        self.addCleanup(spawn.stop)
+
+    def _turn(self, needs: str):
+        self.turns += 1
+        data = {"session_id": "r1", "cwd": str(self.tmp), "transcript_path": transcript(
+            self.tmp, user("go", f"u{self.turns}"), tool_use(), tool_result(),
+            text(f"Done.\n\n**Needs you:**{needs}"))}
+        self.assertIsNone(ny.hook(data))
+
+    def _first_turn(self):
+        (self.tmp / "shot.png").write_bytes(b"png")
+        self._turn("\n- check shot.png")
+        self.spawned.reset_mock()
+
+    def _upload(self, during_upload=None, during_post=None):
+        real, fired = ny.sync_entry_to_hearth, []
+
+        def upload(paths, timeout):
+            if during_upload:
+                during_upload()
+            return [self.URI], None
+
+        def sync(entry, timeout):
+            if during_post and entry.get("media") and not fired:  # the uploader's own post
+                fired.append(True)
+                during_post()
+            return real(entry, timeout=timeout)
+
+        with mock.patch.object(ny, "upload_local_media", upload), \
+                mock.patch.object(ny, "sync_entry_to_hearth", sync):
+            self.assertEqual(ny.cmd_upload_media("r1"), 0)
+
+    def _card(self):
+        return self.srv.decisions["ny-r1"]
+
+    def _cache(self):
+        path = self.tmp / "sessions" / "r1.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_an_undisturbed_upload_adds_the_media(self):
+        self._first_turn()
+        self._upload()
+        self.assertEqual((self._card()["status"], self._card()["media"]), ("pending", [self.URI]))
+
+    def test_a_nothing_turn_during_the_post_stays_withdrawn(self):
+        self._first_turn()
+        self._upload(during_post=lambda: self._turn(" nothing"))
+        self.assertEqual(self._card()["status"], "withdrawn")
+        self.assertIsNone(self._cache())
+
+    def test_a_new_ask_during_the_post_replaces_the_old_one(self):
+        self._first_turn()
+        self._upload(during_post=lambda: self._turn("\n- plug in the drive"))
+        self.assertEqual(self._card()["title"], "plug in the drive")
+        self.assertEqual(self._cache()["items"], ["plug in the drive"])
+        self.spawned.assert_not_called()
+
+    def test_a_new_ask_with_media_during_the_post_gets_its_own_upload(self):
+        self._first_turn()
+
+        def again():
+            self._turn("\n- compare shot.png")
+            self.spawned.reset_mock()
+
+        self._upload(during_post=again)
+        self.assertEqual(self._cache()["items"], ["compare shot.png"])
+        self.spawned.assert_called_once_with("r1")
+
+    def _ack_during_the_post(self, answers):
+        """The uploader is about to post when an ack arrives. The ack runs as far as it can:
+        either its answer reaches Hearth and the post then lands, or it waits for the post."""
+        self._first_turn()
+        posting, go = threading.Event(), threading.Event()
+        uploader = threading.Thread(
+            target=lambda: self._upload(during_post=lambda: (posting.set(), go.wait(HANG_S))))
+        respond, flock = ny.hearth_respond, fcntl.flock
+
+        def responded(*args, **kwargs):
+            out = respond(*args, **kwargs)
+            go.set()
+            uploader.join(HANG_S)
+            return out
+
+        def locking(f, op):
+            if threading.current_thread() is not uploader:
+                go.set()
+            flock(f, op)
+
+        uploader.start()
+        self.assertTrue(posting.wait(HANG_S))
+        with mock.patch.object(ny, "hearth_respond", responded), \
+                mock.patch.object(fcntl, "flock", locking), redirect_stdout(io.StringIO()):
+            self.assertEqual(ny.cmd_ack("r1", answers), 0)
+        uploader.join(HANG_S)
+        self.assertFalse(uploader.is_alive())
+        self.assertEqual(self._card()["status"], "answered")
+        self.assertIsNone(self._cache())
+
+    def test_a_terminal_ack_during_the_post_stays_closed(self):
+        self._ack_during_the_post(None)
+
+    def test_an_answer_during_the_post_stays_closed(self):
+        self._ack_during_the_post(["done"])
+
+    def test_a_card_settled_elsewhere_during_the_upload_is_not_reopened(self):
+        self._first_turn()
+        self._upload(during_upload=lambda: self._card().update(status="answered"))
+        self.assertEqual(self._card()["status"], "answered")
+        self.assertNotIn("media", self._card())
+        self.assertIsNone(self._cache())
+
+    def _upload_after_settling(self, unreachable_for):
+        self._first_turn()
+        self._card()["status"] = "answered"
+        real = ny._HearthClient.request
+
+        def request(client, method, path, body=None):
+            return (None, None) if method in unreachable_for else real(client, method, path, body)
+
+        with mock.patch.object(ny._HearthClient, "request", request):
+            self._upload()
+        ny.list_entries()
+        self.assertEqual(self._card()["status"], "answered")
+
+    def test_an_unreachable_hearth_does_not_queue_a_reopening(self):
+        self._upload_after_settling({"GET", "POST"})
+
+    def test_an_unconfirmed_status_is_not_posted_over(self):
+        self._upload_after_settling({"GET"})
+
+    def test_a_failed_media_post_is_not_replayed_later(self):
+        self._first_turn()
+        real = ny._HearthClient.request
+
+        def request(client, method, path, body=None):
+            return (None, None) if method == "POST" else real(client, method, path, body)
+
+        with mock.patch.object(ny._HearthClient, "request", request):
+            self._upload()
+        self.assertEqual((self._cache()["synced"], self._cache().get("pending_sync")), (True, False))
+
+    def test_a_second_uploader_for_the_same_turn_does_nothing(self):
+        self._first_turn()
+        ts = self._cache()["ts"]
+        self._upload()
+        sent = len(self.srv.requests)
+        ny._post_media("r1", ts, [], "timed out")
+        self.assertEqual(len(self.srv.requests), sent)
+        self.assertNotIn("media_error", self._cache())
+
+    def test_taking_the_lock_leaves_the_lock_file_alone(self):
+        (self.tmp / "cards.lock").write_text("kept")
+        with ny.card_lock():
+            pass
+        self.assertEqual((self.tmp / "cards.lock").read_text(), "kept")
+
+    def test_listing_sweeps_only_old_intent_files(self):
+        self._first_turn()
+        old, new = (self.tmp / "sessions" / f"{n}.latest" for n in ("old", "new"))
+        for f in (old, new):
+            f.write_text("{}")
+        past = time.time() - ny.LATEST_KEEP_S - 60
+        os.utime(old, (past, past))
+        ny.list_entries()
+        self.assertEqual((old.exists(), new.exists()), (False, True))
 
 
 if __name__ == "__main__":

@@ -71,7 +71,10 @@ class _FakeRedis:
         # Everything in the batch is now ingested AND acked. Announce readiness
         # so the parent can observe the pre-signal durability state, then block.
         if not self._ready_file.exists():
-            self._ready_file.write_text(json.dumps({"acked": len(self.acked)}))
+            # The parent reads this file as soon as it exists, so it must appear whole.
+            partial = self._ready_file.with_suffix(".partial")
+            partial.write_text(json.dumps({"acked": len(self.acked)}))
+            partial.replace(self._ready_file)
         time.sleep(self._block_ms / 1000.0)
         return []
 
