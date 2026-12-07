@@ -372,9 +372,15 @@ def _post_media(session_id: str, ts: float | None, media_uris: list[str], media_
         updated.pop("media_error", None)
     elif media_error:
         updated["media_error"] = media_error
-    posted = sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
-    if current.get("synced") and posted in ("error_http", "cached_offline"):
-        write_entry(current)  # the card has its text; a replay later could reopen it
+    posted = sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT, queue=False)
+    if posted != "synced":
+        # Hearth was not overwritten, so nothing is put back. A card it already has is not
+        # queued, because a replay could reopen it. One it never got keeps its media.
+        if (posted != "fallback_kind" and not current.get("synced")
+                and (read_latest(session_id) or current).get("ts") == ts):
+            write_entry({**updated, "decision_id": decision_id_for(session_id),
+                         "synced": False, "pending_sync": True})
+        return
     # A later turn or an ack can land while that post is in flight, and the post then
     # overwrote it, in Hearth and in the cache. Put the newer state back.
     while (latest := read_latest(session_id)) and latest.get("ts") != ts:
@@ -1023,8 +1029,9 @@ def replay_pending(client: _HearthClient, skip_session: str = "") -> int:
     return replayed
 
 
-def sync_entry_to_hearth(entry: dict, timeout: float = HOOK_TIMEOUT) -> str:
-    """Upsert or withdraw ny-<session_id> in Hearth, updating the local offline cache."""
+def sync_entry_to_hearth(entry: dict, timeout: float = HOOK_TIMEOUT, queue: bool = True) -> str:
+    """Upsert or withdraw ny-<session_id> in Hearth, updating the local offline cache.
+    With queue=False a failed upsert leaves the cache alone."""
     client = _HearthClient(timeout=timeout, total_budget=timeout)
     sid = entry["session_id"]
     did = decision_id_for(sid)
@@ -1035,12 +1042,14 @@ def sync_entry_to_hearth(entry: dict, timeout: float = HOOK_TIMEOUT) -> str:
             replay_pending(client, skip_session=sid)
             return "synced"
         if _is_kind_unsupported(st, body):
-            write_entry(entry)
+            if queue:
+                write_entry(entry)
             return "fallback_kind"
         if st is not None:
             msg = _error_text(body) or str(body or "")
             print(f"needs-you: hearth rejected {did} (HTTP {st}): {msg}", file=sys.stderr)
-        write_entry({**entry, "decision_id": did, "synced": False, "pending_sync": True})
+        if queue:
+            write_entry({**entry, "decision_id": did, "synced": False, "pending_sync": True})
         return "error_http" if st is not None else "cached_offline"
     st, body = client.post(
         f"/api/decisions/{urllib.parse.quote(did, safe='')}/withdraw",
