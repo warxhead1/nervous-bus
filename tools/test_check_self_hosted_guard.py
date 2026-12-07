@@ -73,6 +73,27 @@ class Guard(unittest.TestCase):
         self.assertEqual(guard.problems("on: pull_request\n" + guarded), [])
         self.assertEqual(guard.problems("on: push\n" + job), [])
 
+    def test_the_condition_must_be_required_not_just_mentioned(self):
+        job = 'on: pull_request\njobs:\n  ours:\n    runs-on: [self-hosted]\n    if: "{}"\n'
+        either = guard.UNLESS_PULL_REQUEST
+        for condition in (f"always() || {guard.GUARD}", f"!({guard.GUARD})", f"!({either})",
+                          f"a && ({either}) || b", f"always() || ({either})", "a && b", f"'{guard.GUARD}'"):
+            with self.subTest(condition):
+                self.assertEqual(len(guard.problems(job.format(condition))), 1)
+        for condition in (guard.GUARD, either, f"({either})", f"github.actor != 'a && b' && ({either})",
+                          f"${{{{ a && {guard.GUARD} }}}}", f"(a || b) && ({either})"):
+            with self.subTest(condition):
+                self.assertEqual(guard.problems(job.format(condition)), [])
+
+    def test_other_fork_triggers_need_the_repository_check_itself(self):
+        job = "jobs:\n  ours:\n    runs-on: [self-hosted]\n"
+        for trigger in ("pull_request_review", "issue_comment", "workflow_run"):
+            with self.subTest(trigger):
+                head = f"on: [push, {trigger}]\n" + job
+                self.assertEqual(len(guard.problems(head)), 1)
+                self.assertEqual(len(guard.problems(head + f"    if: {guard.UNLESS_PULL_REQUEST}\n")), 1)
+                self.assertEqual(guard.problems(head + f"    if: {guard.GUARD}\n"), [])
+
     def test_this_repo_is_clean(self):
         self.assertTrue(REPO_WORKFLOWS)
         for p in REPO_WORKFLOWS:
@@ -88,6 +109,7 @@ HOSTED_FAULTS = {
     "mixed with ours": "    runs-on: [self-hosted, ubuntu-latest]\n",
     "matrix expression": "    runs-on: ${{ matrix.os }}\n",
     "expression naming ours": "    runs-on: ${{ vars.X || 'self-hosted' }}\n",
+    "ours beside a matrix label": '    runs-on: [self-hosted, "${{ matrix.os }}"]\n',
     "runner group": "    runs-on:\n      group: larger\n",
     "group named like our label": "    runs-on:\n      group: self-hosted\n",
     "label that only contains ours": "    runs-on: not-self-hosted\n",
