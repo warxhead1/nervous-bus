@@ -174,20 +174,32 @@ def _generic_layout(path: str) -> Optional[str]:
     return None
 
 
+class ProbeFailed(Exception):
+    """git could not be asked (timeout or exec failure): the answer is unknown, which
+    is not the same as 'not a repository'."""
+
+
 @functools.lru_cache(maxsize=1 << 16)
 def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
-    """(name, repo directory) of the repository path belongs to, when path exists."""
+    """(name, repo directory) of the repository path belongs to, when path exists.
+    Raises ProbeFailed when git could not answer; failures are never cached."""
     if not os.path.isdir(path):
         return None
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["LC_ALL"] = "C"                       # the not-a-repository check reads git's message
     try:
-        out = subprocess.run(
+        run = subprocess.run(
             ["git", "-C", path, "rev-parse", "--git-common-dir"],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_S, env=env,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ProbeFailed(path) from e
+    out = run.stdout.strip()
+    if run.returncode != 0:
+        if "not a git repository" not in (run.stderr or "").lower():
+            raise ProbeFailed(path)           # killed, ownership refusal, or any other error
         return None
     if not out:
         return None
@@ -225,8 +237,10 @@ def _container_repo(container: str, home: str) -> Optional[str]:
     For the latter the worktrees still inside it vote and must all agree; a nested
     clone of some other repo says nothing about what the container is and is skipped.
     Judging by the survivors is what lets a deleted worktree resolve at all.
+    A probe that fails, or a budget that runs out, raises ProbeFailed: an unknown answer
+    is never cached, and no name wins by default.
     """
-    own = _git_project(container, home)
+    own = _git_project(container, home)       # ProbeFailed: scanning the kids would guess
     if own:
         return own
     try:
@@ -238,8 +252,8 @@ def _container_repo(container: str, home: str) -> Optional[str]:
     deadline = time.monotonic() + _PROBE_BUDGET_S
     for kid in kids[:_PROBE_KIDS]:
         if time.monotonic() > deadline:        # a hung mount must not stall a caller
-            return None
-        hit = _git_repo(kid, home)
+            raise ProbeFailed(container)
+        hit = _git_repo(kid, home)            # an unknown voter: no name may win
         if hit is None or hit[1] == kid:      # not a repo, or a standalone clone
             continue
         name = _usable(hit[0])
@@ -260,6 +274,12 @@ def _cron_family(cwd: str, alias: tuple) -> Optional[str]:
 
 @functools.lru_cache(maxsize=1 << 16)
 def _resolve(cwd: str, root_list: tuple, home: str, alias: tuple, cron: bool = True) -> Optional[str]:
+    """Cached _resolve_path; a ProbeFailed passes through uncached."""
+    return _resolve_path(cwd, root_list, home, alias, cron, True)
+
+
+def _resolve_path(cwd, root_list, home, alias, cron, probe) -> Optional[str]:
+    """The project name; with probe=False git is not asked at all (layout answer)."""
     if cron:
         family = _cron_family(cwd, alias)
         if family:
@@ -269,8 +289,22 @@ def _resolve(cwd: str, root_list: tuple, home: str, alias: tuple, cron: bool = T
     name = None
     child = _root_child(cwd, root_list)
     if child and _usable(child[1], declared=True):
-        name = _container_repo(child[0], home) or _usable(child[1], declared=True)
-    return _finish(name or _git_project(cwd, home) or _generic_layout(cwd), alias)
+        voted = _container_repo(child[0], home) if probe else None
+        name = voted or _usable(child[1], declared=True)
+    if not name and probe:
+        name = _git_project(cwd, home)
+    return _finish(name or _generic_layout(cwd), alias)
+
+
+def _resolve_now(cwd: str, root_list: tuple, home: str, alias: tuple,
+                 cron: bool = True) -> tuple[Optional[str], bool]:
+    """_resolve at the uncached boundary, as (name, known). A failed probe degrades to
+    the layout answer for this call only, without asking git again, so the next call
+    probes afresh."""
+    try:
+        return _resolve(cwd, root_list, home, alias, cron), True
+    except ProbeFailed:
+        return _resolve_path(cwd, root_list, home, alias, cron, False), False
 
 
 def _clean(cwd) -> Optional[str]:
@@ -284,7 +318,7 @@ def _is_checkout(name: str, root_list: tuple, home: str) -> bool:
     """True when name is itself a checkout under some root (not just a lane's name)."""
     for r in root_list:
         path = os.path.join(r, name)
-        hit = _git_repo(path, home)
+        hit = _git_repo(path, home)           # ProbeFailed: the caller keeps its own answer
         if hit and hit[1] == path:
             return True
     return False
@@ -313,7 +347,7 @@ def project_of(cwd, transcript=None) -> Optional[str]:
     """
     path = _clean(cwd)
     home, root_list, alias = _home(), roots(), aliases()
-    own = _resolve(path, root_list, home, alias) if path else None
+    own, known = _resolve_now(path, root_list, home, alias) if path else (None, True)
     if transcript is None:
         return own
     launch = project_of_transcript(transcript)
@@ -321,7 +355,12 @@ def project_of(cwd, transcript=None) -> Optional[str]:
         return own
     if own is None or own == MISC:
         return launch
-    if _cron_family(path, alias) or _is_checkout(own, root_list, home):
+    if _cron_family(path, alias) or not known:  # unknown checkout state keeps the cwd's answer
+        return own
+    try:
+        if _is_checkout(own, root_list, home):
+            return own
+    except ProbeFailed:
         return own
     return launch
 
@@ -330,7 +369,7 @@ def repo_of(cwd) -> Optional[str]:
     """The repository directory name for a cwd: project_of without the cron-family rule,
     for callers that go looking for the checkout on disk."""
     path = _clean(cwd)
-    return _resolve(path, roots(), _home(), aliases(), False) if path else None
+    return _resolve_now(path, roots(), _home(), aliases(), False)[0] if path else None
 
 
 def _munge(s: str) -> str:
