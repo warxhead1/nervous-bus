@@ -5,9 +5,9 @@ This repository runs only on self-hosted runners, so every `runs-on` must name
 `self-hosted` as a label of its own, with no hosted label and no expression.
 
 A pull request from a fork runs the fork's code. On a self-hosted runner that
-code runs on our own machine. Every job with `self-hosted` in `runs-on` must
-either carry the same-repo condition in its `if:`, or sit in a workflow with no
-pull_request trigger. `pull_request_target` with a self-hosted job always fails.
+code runs on our own machine. Every job with `self-hosted` in `runs-on`, and
+every job that calls a reusable workflow with `uses`, must either carry the same-repo condition in its `if:`, or sit in a workflow with no
+pull_request trigger. `pull_request_target` with such a job always fails.
 
 usage: check_self_hosted_guard.py [workflow dir]
 """
@@ -53,7 +53,7 @@ def problems(text):
     on_pr = any(t.startswith("pull_request") for t in triggers)
     out = []
     for name, job in jobs.items():
-        if "self-hosted" not in labels(job.get("runs-on")):
+        if "uses" not in job and "self-hosted" not in labels(job.get("runs-on")):
             continue
         if on_target:
             out.append(f"{name}: self-hosted job in a pull_request_target workflow")

@@ -21,10 +21,14 @@ jobs:
         with:
           # Full history so gitleaks can scan all commits, not just the tip.
           fetch-depth: 0
+          clean: false
 
       - name: Run gitleaks
         uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The action downloads to a fixed file name in the temp directory. Our runners
+          # share the host's, so a second run there fails on the first one's file.
+          TMPDIR: ${{ runner.temp }}
         with:
           config-path: .gitleaks.toml

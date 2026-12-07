@@ -65,6 +65,14 @@ class Guard(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(len(guard.problems(text)), 1)
 
+    def test_a_called_workflow_needs_the_condition_too(self):
+        job = "jobs:\n  call:\n    uses: ./.github/workflows/other.yml\n"
+        guarded = job + "    if: " + guard.GUARD + "\n"
+        self.assertEqual(len(guard.problems("on: pull_request\n" + job)), 1)
+        self.assertEqual(len(guard.problems("on: pull_request_target\n" + guarded)), 1)
+        self.assertEqual(guard.problems("on: pull_request\n" + guarded), [])
+        self.assertEqual(guard.problems("on: push\n" + job), [])
+
     def test_this_repo_is_clean(self):
         self.assertTrue(REPO_WORKFLOWS)
         for p in REPO_WORKFLOWS:
