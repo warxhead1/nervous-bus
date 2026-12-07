@@ -304,23 +304,34 @@ def _reap(pid: int) -> None:
         pass
 
 
+def timed_out_review_with_grandchild(env, mode: str) -> int:
+    """Time a review out after the fake agy has started its grandchild, and return the grandchild's pid.
+
+    A fixed short timeout races the fake's own startup on a busy host, so the
+    timeout doubles until the grandchild's pid file exists.
+    """
+    kid_file = Path(str(env["log"]) + ".kid")
+    for timeout in (1, 2, 4, 8, 16):
+        kid_file.unlink(missing_ok=True)
+        rc, out, _ = review(env, "--timeout", str(timeout), mode=mode)
+        assert rc == 1
+        assert out["verdict"] == "timeout"
+        if kid_file.exists() and kid_file.read_text().strip():
+            return int(kid_file.read_text())
+    raise AssertionError("fake agy never started its grandchild inside a 16 s timeout")
+
+
 def test_timeout_kills_the_whole_process_group(env):
     # A timed-out child used to leave its own children running: a mutator
     # outlived its review by 26 minutes and held a worktree.
-    rc, out, _ = review(env, "--timeout", "1", mode="timeout_grandchild")
-    assert rc == 1
-    assert out["verdict"] == "timeout"
-    kid = _kid(env)
+    kid = timed_out_review_with_grandchild(env, "timeout_grandchild")
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} survived the timeout")
 
 
 def test_timeout_escalates_to_sigkill_when_sigterm_is_ignored(env):
-    rc, out, _ = review(env, "--timeout", "1", mode="stubborn_grandchild")
-    assert rc == 1
-    assert out["verdict"] == "timeout"
-    kid = _kid(env)
+    kid = timed_out_review_with_grandchild(env, "stubborn_grandchild")
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} that ignores SIGTERM survived")
