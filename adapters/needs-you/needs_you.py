@@ -344,6 +344,13 @@ def cmd_upload_media(session_id: str, timeout: float = MEDIA_UPLOAD_TIMEOUT) -> 
         return 0
     if current.get("ts") != ts or not current.get("items") or current.get("acked"):
         return 0
+    if current.get("synced"):  # answered or dismissed on another surface: do not reopen it
+        did = urllib.parse.quote(decision_id_for(session_id), safe="")
+        st, row = _HearthClient(timeout=CLI_TIMEOUT).get(f"/api/decisions/{did}")
+        if st == 200 and isinstance(row, dict) and row.get("status") != "pending":
+            return 0
+    if (read_latest(session_id) or current).get("ts") != ts:
+        return 0
     updated = {k: v for k, v in current.items() if k != "pending_media"}
     if media_uris:
         updated["media"] = media_uris
@@ -351,6 +358,13 @@ def cmd_upload_media(session_id: str, timeout: float = MEDIA_UPLOAD_TIMEOUT) -> 
     elif media_error:
         updated["media_error"] = media_error
     sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
+    # A later turn or an ack can land while that post is in flight, and the post then
+    # overwrote it, in Hearth and in the cache. Put the newer state back.
+    while (latest := read_latest(session_id)) and latest.get("ts") != ts:
+        ts = latest.get("ts")
+        status = sync_entry_to_hearth(latest, timeout=CLI_TIMEOUT)
+        if status != "fallback_kind" and latest.get("items") and latest.get("pending_media"):
+            spawn_media_upload(session_id)
     return 0
 
 
@@ -661,12 +675,25 @@ def bind(session_id: str, cwd: str, turn: str = "", transcript: str = "") -> Non
         pass
 
 
-def write_entry(entry: dict) -> None:
+def write_entry(entry: dict, suffix: str = "json") -> None:
     SESSIONS.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=SESSIONS, suffix=".tmp")
     with os.fdopen(fd, "w") as f:
         json.dump(entry, f)
-    os.replace(tmp, SESSIONS / f"{entry['session_id']}.json")
+    os.replace(tmp, SESSIONS / f"{entry['session_id']}.{suffix}")
+
+
+def write_latest(entry: dict) -> None:
+    """What the session's card should now say, written before Hearth is told, so a media
+    uploader whose own post is in flight can see that it was overtaken."""
+    write_entry(entry, "latest")
+
+
+def read_latest(session_id: str) -> dict | None:
+    try:
+        return json.loads((SESSIONS / f"{session_id}.latest").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def prune_entry(session_id: str) -> None:
@@ -1108,6 +1135,7 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
                 local_media = []
             else:
                 entry["pending_media"] = local_media
+    write_latest(entry)
     sync_status = sync_entry_to_hearth(entry, timeout=HOOK_TIMEOUT)
     if local_media and sync_status != "fallback_kind":
         spawn_media_upload(session_id)
@@ -1277,11 +1305,13 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
         outcome, body = hearth_respond(did, answers, via)
         if outcome == "fallback":
             if hearth_ack(e["session_id"], answers, e.get("items") or [], via):
+                write_latest({**e, "items": [], "ts": time.time()})
                 prune_entry(e["session_id"])
                 print("answered 1")
                 return 0
             outcome = "unreachable"
         if outcome in ("ok", "conflict"):
+            write_latest({**e, "items": [], "ts": time.time()})
             prune_entry(e["session_id"])
             if outcome == "conflict":
                 print("already settled")
@@ -1301,6 +1331,7 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
                 outcome = "ok"
             else:
                 outcome = "unreachable"
+        write_latest({**e, "items": [], "ts": time.time()})
         if outcome in ("ok", "conflict"):
             prune_entry(e["session_id"])
         else:

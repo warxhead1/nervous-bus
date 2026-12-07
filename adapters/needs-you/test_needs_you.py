@@ -1407,5 +1407,115 @@ class DecisionHook(unittest.TestCase):
                                         text("**Needs you:** nothing")))
 
 
+class UploaderOvertaken(unittest.TestCase):
+    """Something settles or replaces the card while the media uploader is at work."""
+
+    URI = "hearth-media://" + "a" * 64
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.srv = _FakeHearth()
+        self.addCleanup(self.srv.close)
+        self.turns = 0
+        for p in (
+            mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
+            mock.patch.object(ny, "HOME", self.tmp),
+            mock.patch.object(ny, "NAMES", self.tmp / "names"),
+            mock.patch.object(ny, "BINDINGS", self.tmp / "bindings"),
+            mock.patch.object(ny, "publish"),
+            mock.patch.object(ny, "project_of", return_value="demo"),
+            mock.patch.object(ny.shutil, "which", return_value="/bin/true"),
+            mock.patch.dict(os.environ, {"HEARTH_API_URL": self.srv.url, "HEARTH_API_TOKEN": "tok"}),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        spawn = mock.patch.object(ny, "spawn_media_upload")
+        self.spawned = spawn.start()
+        self.addCleanup(spawn.stop)
+
+    def _turn(self, needs: str):
+        self.turns += 1
+        data = {"session_id": "r1", "cwd": str(self.tmp), "transcript_path": transcript(
+            self.tmp, user("go", f"u{self.turns}"), tool_use(), tool_result(),
+            text(f"Done.\n\n**Needs you:**{needs}"))}
+        self.assertIsNone(ny.hook(data))
+
+    def _first_turn(self):
+        (self.tmp / "shot.png").write_bytes(b"png")
+        self._turn("\n- check shot.png")
+        self.spawned.reset_mock()
+
+    def _upload(self, during_upload=None, during_post=None):
+        real, fired = ny.sync_entry_to_hearth, []
+
+        def upload(paths, timeout):
+            if during_upload:
+                during_upload()
+            return [self.URI], None
+
+        def sync(entry, timeout):
+            if during_post and entry.get("media") and not fired:  # the uploader's own post
+                fired.append(True)
+                during_post()
+            return real(entry, timeout=timeout)
+
+        with mock.patch.object(ny, "upload_local_media", upload), \
+                mock.patch.object(ny, "sync_entry_to_hearth", sync):
+            self.assertEqual(ny.cmd_upload_media("r1"), 0)
+
+    def _card(self):
+        return self.srv.decisions["ny-r1"]
+
+    def _cache(self):
+        path = self.tmp / "sessions" / "r1.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_an_undisturbed_upload_adds_the_media(self):
+        self._first_turn()
+        self._upload()
+        self.assertEqual((self._card()["status"], self._card()["media"]), ("pending", [self.URI]))
+
+    def test_a_nothing_turn_during_the_post_stays_withdrawn(self):
+        self._first_turn()
+        self._upload(during_post=lambda: self._turn(" nothing"))
+        self.assertEqual(self._card()["status"], "withdrawn")
+        self.assertIsNone(self._cache())
+
+    def test_a_new_ask_during_the_post_replaces_the_old_one(self):
+        self._first_turn()
+        self._upload(during_post=lambda: self._turn("\n- plug in the drive"))
+        self.assertEqual(self._card()["title"], "plug in the drive")
+        self.assertEqual(self._cache()["items"], ["plug in the drive"])
+        self.spawned.assert_not_called()
+
+    def test_a_new_ask_with_media_during_the_post_gets_its_own_upload(self):
+        self._first_turn()
+
+        def again():
+            self._turn("\n- compare shot.png")
+            self.spawned.reset_mock()
+
+        self._upload(during_post=again)
+        self.assertEqual(self._cache()["items"], ["compare shot.png"])
+        self.spawned.assert_called_once_with("r1")
+
+    def test_a_terminal_ack_during_the_post_stays_closed(self):
+        self._first_turn()
+
+        def ack():
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(ny.cmd_ack("r1"), 0)
+
+        self._upload(during_post=ack)
+        self.assertNotEqual(self._card()["status"], "pending")
+        self.assertIsNone(self._cache())
+
+    def test_a_card_settled_elsewhere_during_the_upload_is_not_reopened(self):
+        self._first_turn()
+        self._upload(during_upload=lambda: self._card().update(status="answered"))
+        self.assertEqual(self._card()["status"], "answered")
+        self.assertNotIn("media", self._card())
+
+
 if __name__ == "__main__":
     unittest.main()

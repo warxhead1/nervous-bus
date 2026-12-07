@@ -16,6 +16,11 @@ named in the bullet or final reply are uploaded in a detached worker via `hearth
 re-posted onto `ny-<session_id>` with `media` (up to 8), keeping the full Stop hook deadline for
 the initial sync. A later `**Needs you:** nothing` withdraws the session's decision.
 
+The worker does not re-post a card that was answered or dismissed during the upload. Each turn and
+ack also records what the card should now say in `<session_id>.latest`, so a worker whose post was
+overtaken puts the newer state back. An answer given on another surface in the moment between the
+worker's status check and its post is not seen.
+
 The local JSON under `~/.local/state/needs-you/sessions/` is an offline cache: written after a
 successful post, replayed on the next reachable run if Hearth was down, and pruned once the
 decision settles. If Hearth does not yet support the `errand` kind (4xx), the hook falls back to
