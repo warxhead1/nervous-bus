@@ -188,13 +188,17 @@ def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["LC_ALL"] = "C"                       # the not-a-repository check reads git's message
     try:
-        out = subprocess.run(
+        run = subprocess.run(
             ["git", "-C", path, "rev-parse", "--git-common-dir"],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_S, env=env,
-        ).stdout.strip()
+        )
     except (OSError, subprocess.SubprocessError) as e:
         raise ProbeFailed(path) from e
+    out = run.stdout.strip()
+    if run.returncode != 0 and "not a git repository" not in (run.stderr or ""):
+        raise ProbeFailed(path)               # killed, ownership refusal, or any other error
     if not out:
         return None
     common = os.path.normpath(out if os.path.isabs(out) else os.path.join(path, out))
@@ -214,10 +218,7 @@ def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
 
 
 def _git_project(path: str, home: str) -> Optional[str]:
-    try:
-        hit = _git_repo(path, home)
-    except ProbeFailed:
-        return None
+    hit = _git_repo(path, home)
     return _usable(hit[0]) if hit else None
 
 
@@ -227,6 +228,11 @@ _PROBE_BUDGET_S = 3.0  # wall-clock cap on one container's vote
 
 @functools.lru_cache(maxsize=1 << 14)
 def _container_repo(container: str, home: str) -> Optional[str]:
+    """Cached _container_vote; a ProbeFailed passes through uncached."""
+    return _container_vote(container, home, False)
+
+
+def _container_vote(container: str, home: str, tolerant: bool) -> Optional[str]:
     """The repo a root's child directory stands for.
 
     The child is either a checkout itself (git answers for it) or a plain directory of
@@ -235,7 +241,12 @@ def _container_repo(container: str, home: str) -> Optional[str]:
     clone of some other repo says nothing about what the container is and is skipped.
     Judging by the survivors is what lets a deleted worktree resolve at all.
     """
-    own = _git_project(container, home)
+    try:
+        own = _git_project(container, home)
+    except ProbeFailed:                       # unknown: scanning the kids would guess
+        if tolerant:
+            return None
+        raise
     if own:
         return own
     try:
@@ -251,7 +262,9 @@ def _container_repo(container: str, home: str) -> Optional[str]:
         try:
             hit = _git_repo(kid, home)
         except ProbeFailed:                   # an unknown voter: no name may win
-            return None
+            if tolerant:
+                return None
+            raise
         if hit is None or hit[1] == kid:      # not a repo, or a standalone clone
             continue
         name = _usable(hit[0])
@@ -272,6 +285,11 @@ def _cron_family(cwd: str, alias: tuple) -> Optional[str]:
 
 @functools.lru_cache(maxsize=1 << 16)
 def _resolve(cwd: str, root_list: tuple, home: str, alias: tuple, cron: bool = True) -> Optional[str]:
+    """Cached _resolve_path; a ProbeFailed passes through uncached."""
+    return _resolve_path(cwd, root_list, home, alias, cron, False)
+
+
+def _resolve_path(cwd, root_list, home, alias, cron, tolerant) -> Optional[str]:
     if cron:
         family = _cron_family(cwd, alias)
         if family:
@@ -281,8 +299,25 @@ def _resolve(cwd: str, root_list: tuple, home: str, alias: tuple, cron: bool = T
     name = None
     child = _root_child(cwd, root_list)
     if child and _usable(child[1], declared=True):
-        name = _container_repo(child[0], home) or _usable(child[1], declared=True)
-    return _finish(name or _git_project(cwd, home) or _generic_layout(cwd), alias)
+        voted = (_container_vote(child[0], home, True) if tolerant
+                 else _container_repo(child[0], home))
+        name = voted or _usable(child[1], declared=True)
+    if not name:
+        try:
+            name = _git_project(cwd, home)
+        except ProbeFailed:
+            if not tolerant:
+                raise
+    return _finish(name or _generic_layout(cwd), alias)
+
+
+def _resolve_now(cwd: str, root_list: tuple, home: str, alias: tuple, cron: bool = True) -> Optional[str]:
+    """_resolve at the uncached boundary: a failed probe degrades to the layout answer
+    for this call only, so the next call asks git again."""
+    try:
+        return _resolve(cwd, root_list, home, alias, cron)
+    except ProbeFailed:
+        return _resolve_path(cwd, root_list, home, alias, cron, True)
 
 
 def _clean(cwd) -> Optional[str]:
@@ -296,10 +331,7 @@ def _is_checkout(name: str, root_list: tuple, home: str) -> bool:
     """True when name is itself a checkout under some root (not just a lane's name)."""
     for r in root_list:
         path = os.path.join(r, name)
-        try:
-            hit = _git_repo(path, home)
-        except ProbeFailed:
-            continue
+        hit = _git_repo(path, home)           # ProbeFailed: the caller keeps its own answer
         if hit and hit[1] == path:
             return True
     return False
@@ -328,7 +360,7 @@ def project_of(cwd, transcript=None) -> Optional[str]:
     """
     path = _clean(cwd)
     home, root_list, alias = _home(), roots(), aliases()
-    own = _resolve(path, root_list, home, alias) if path else None
+    own = _resolve_now(path, root_list, home, alias) if path else None
     if transcript is None:
         return own
     launch = project_of_transcript(transcript)
@@ -336,7 +368,12 @@ def project_of(cwd, transcript=None) -> Optional[str]:
         return own
     if own is None or own == MISC:
         return launch
-    if _cron_family(path, alias) or _is_checkout(own, root_list, home):
+    if _cron_family(path, alias):
+        return own
+    try:
+        if _is_checkout(own, root_list, home):
+            return own
+    except ProbeFailed:                       # checkout state unknown: keep the cwd's answer
         return own
     return launch
 
@@ -345,7 +382,7 @@ def repo_of(cwd) -> Optional[str]:
     """The repository directory name for a cwd: project_of without the cron-family rule,
     for callers that go looking for the checkout on disk."""
     path = _clean(cwd)
-    return _resolve(path, roots(), _home(), aliases(), False) if path else None
+    return _resolve_now(path, roots(), _home(), aliases(), False) if path else None
 
 
 def _munge(s: str) -> str:

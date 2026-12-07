@@ -235,24 +235,100 @@ def _lane_with_two_repos(home):
     return lane
 
 
-@needs_git
-@pytest.mark.parametrize("failure", [
-    subprocess.TimeoutExpired(cmd="git", timeout=1),
-    OSError("probe failed"),
-])
-def test_a_voter_that_could_not_be_probed_never_lets_one_name_win(home, monkeypatch, failure):
-    lane = _lane_with_two_repos(home)
+def _fail_probe_for(monkeypatch, target, failure):
     real_run = subprocess.run
+    state = {"hits": 0}
 
     def run(cmd, *a, **kw):
-        if str(lane / "wa") in cmd:
+        if str(target) == cmd[2]:
+            state["hits"] += 1
             raise failure
         return real_run(cmd, *a, **kw)
 
-    project._git_repo.cache_clear()
-    project._resolve.cache_clear()
+    project.cache_clear()
     monkeypatch.setattr(project.subprocess, "run", run)
+    return state
+
+
+FAILURES = [subprocess.TimeoutExpired(cmd="git", timeout=1), OSError("probe failed")]
+
+
+@needs_git
+@pytest.mark.parametrize("failure", FAILURES)
+@pytest.mark.parametrize("voter", ["wa", "wb"])
+def test_a_voter_that_could_not_be_probed_never_lets_one_name_win(home, monkeypatch, failure, voter):
+    lane = _lane_with_two_repos(home)
+    _fail_probe_for(monkeypatch, lane / voter, failure)
     assert project.project_of(str(lane / "agent-deadbeef0123")) == "mixed"
+
+
+@needs_git
+def test_a_transient_failure_is_not_remembered_across_calls(home, monkeypatch):
+    a = _repo(home / "projects/repo-a")
+    lane = home / "data2/worktrees/solo"
+    lane.mkdir()
+    _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
+    cwd = str(lane / "agent-deadbeef0123")
+    real_run = subprocess.run
+    calls = {"n": 0}
+
+    def flaky(cmd, *args, **kw):
+        if cmd[2] == str(lane / "wa") and calls["n"] < 2:   # the strict and the degraded pass
+            calls["n"] += 1
+            raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+        return real_run(cmd, *args, **kw)
+
+    project.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", flaky)
+    assert project.project_of(cwd) == "solo"
+    assert project.project_of(cwd) == "repo-a"
+    assert project.repo_of(cwd) == "repo-a"
+
+
+@needs_git
+def test_a_failed_probe_of_the_container_itself_does_not_scan_its_children(home, monkeypatch):
+    a = _repo(home / "projects/repo-a")
+    lane = home / "data2/worktrees/solo"
+    lane.mkdir()
+    _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
+    _fail_probe_for(monkeypatch, lane, subprocess.TimeoutExpired(cmd="git", timeout=1))
+    assert project.project_of(str(lane / "agent-deadbeef0123")) == "solo"
+
+
+def _completed(rc, stderr="", stdout=""):
+    return subprocess.CompletedProcess(["git"], rc, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize("rc, stderr", [
+    (-9, ""),
+    (128, "fatal: detected dubious ownership in repository at '/x'"),
+    (1, "error: something else"),
+])
+def test_git_failing_for_any_reason_but_not_a_repo_is_a_failed_probe(tmp_path, monkeypatch, rc, stderr):
+    project.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", lambda *a, **kw: _completed(rc, stderr))
+    with pytest.raises(project.ProbeFailed):
+        project._git_repo(str(tmp_path), "/nowhere")
+
+
+def test_git_saying_not_a_repository_is_a_clean_none(tmp_path, monkeypatch):
+    project.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", lambda *a, **kw: _completed(
+        128, "fatal: not a git repository (or any of the parent directories): .git"))
+    assert project._git_repo(str(tmp_path), "/nowhere") is None
+
+
+def test_unknown_checkout_state_keeps_the_cwd_answer(home, monkeypatch):
+    cwd = str(home / "projects/repo-a")
+    monkeypatch.setattr(project, "project_of_transcript", lambda t: "other")
+    monkeypatch.setattr(project, "_is_checkout", lambda *a: False)
+    assert project.project_of(cwd, transcript="t") == "other"
+
+    def unknown(*a):
+        raise project.ProbeFailed("x")
+
+    monkeypatch.setattr(project, "_is_checkout", unknown)
+    assert project.project_of(cwd, transcript="t") == "repo-a"
 
 
 @needs_git
