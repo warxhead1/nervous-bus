@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,15 +21,23 @@ import needs_you as ny  # noqa: E402
 # request, so tests that are not about them run with a bound that only catches a hang.
 HANG_S = 300
 REAL_HOOK_TIMEOUT = ny.HOOK_TIMEOUT
+_LIFTED = []
 
 
 def setUpModule():
     budgets = (ny.HOOK_TIMEOUT, ny.CLI_TIMEOUT)
     for fn in (ny._HearthClient.__init__, ny.sync_entry_to_hearth, ny.list_entries, ny.hearth_respond):
         lifted = tuple(HANG_S if d in budgets else d for d in fn.__defaults__)
-        unittest.enterModuleContext(mock.patch.object(fn, "__defaults__", lifted))
+        _LIFTED.append(mock.patch.object(fn, "__defaults__", lifted))
     for name in ("HOOK_TIMEOUT", "CLI_TIMEOUT"):
-        unittest.enterModuleContext(mock.patch.object(ny, name, HANG_S))
+        _LIFTED.append(mock.patch.object(ny, name, HANG_S))
+    for patch in _LIFTED:
+        patch.start()
+
+
+def tearDownModule():
+    while _LIFTED:
+        _LIFTED.pop().stop()
 
 
 def transcript(tmp: Path, *entries: dict) -> str:
@@ -475,6 +484,7 @@ class _FakeHearth:
         self.decisions: dict[str, dict] = {}
         self.requests: list[tuple[str, str, dict]] = []
         self.attention_acks: list[tuple[str, dict]] = []
+        self._closed = threading.Event()
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -490,8 +500,8 @@ class _FakeHearth:
                 self.wfile.write(raw)
 
             def do_GET(self):
-                if parent.hang_s:
-                    time.sleep(parent.hang_s)
+                if parent.hang_s and parent._closed.wait(parent.hang_s):
+                    return
                 parent.requests.append(("GET", self.path, {}))
                 single = self.path.split("?", 1)[0].removeprefix("/api/decisions/")
                 if self.path.startswith("/api/decisions/") and single:
@@ -510,8 +520,8 @@ class _FakeHearth:
                 self._send(404, {"error": "not found"})
 
             def do_POST(self):
-                if parent.hang_s:
-                    time.sleep(parent.hang_s)
+                if parent.hang_s and parent._closed.wait(parent.hang_s):
+                    return
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
                 parent.requests.append(("POST", self.path, body))
@@ -585,14 +595,17 @@ class _FakeHearth:
                 self._send(404, {"error": "not found"})
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = False  # server_close() then joins the handlers
         self.port = self._server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
     def close(self):
+        self._closed.set()
         self._server.shutdown()
         self._server.server_close()
+        self._thread.join()
 
 
 class FakeHearthDecisions(unittest.TestCase):
@@ -806,13 +819,21 @@ class FakeHearthDecisions(unittest.TestCase):
 
     def test_stop_hook_latency_under_300ms_when_hearth_hanging(self):
         self.assertLessEqual(REAL_HOOK_TIMEOUT, 0.3)
+        threads = set(threading.enumerate())
         srv = _FakeHearth(hang_s=HANG_S)
         self.addCleanup(srv.close)
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": "tok"}), \
                 mock.patch.object(ny, "HOOK_TIMEOUT", REAL_HOOK_TIMEOUT), \
-                mock.patch.object(ny, "project_of", return_value="demo"):
+                mock.patch.object(ny, "project_of", return_value="demo"), \
+                mock.patch.object(ny, "time", mock.Mock(wraps=time, monotonic=lambda: 0.0)), \
+                mock.patch.object(ny.urllib.request, "urlopen", wraps=urllib.request.urlopen) as sent:
+            # The stopped clock keeps a busy host from spending the budget before the request.
             self.assertIsNone(self._run_hook("s-slow", "**Needs you:**\n- check timeout"))
+        self.assertEqual(len(sent.call_args_list), 1)
+        self.assertLessEqual(sent.call_args.kwargs["timeout"], REAL_HOOK_TIMEOUT)
         self.assertEqual(srv.requests, [], "the hook waited for Hearth to answer")
+        srv.close()
+        self.assertEqual(set(threading.enumerate()) - threads, set())
         cached = json.loads((self.tmp / "sessions" / "s-slow.json").read_text())
         self.assertTrue(cached["pending_sync"])
 
