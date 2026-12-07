@@ -29,7 +29,7 @@ if mode in ("timeout_grandchild", "stubborn_grandchild"):
     if mode == "stubborn_grandchild":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     # SIG_IGN is inherited across exec, so the stubborn kid ignores SIGTERM too.
-    kid = subprocess.Popen(["sleep", "30"])
+    kid = subprocess.Popen(["sleep", "300"])
     with open(os.environ["FAKE_LOG"] + ".kid", "w") as fh:
         fh.write(str(kid.pid))
     sys.stdout.write("partial review\n"); sys.stdout.flush()
@@ -38,6 +38,17 @@ if mode == "crashpass":
     sys.stdout.write("Reviewed 0 bytes.\nCOUNTS: BLOCKER=0 HIGH=0 MEDIUM=0 NIT=0\nVERDICT: PASS\n"); sys.stderr.write("boom\n"); sys.exit(9)
 if mode == "crash":
     sys.stdout.write("half a review\\n"); sys.stderr.write("boom\\n"); sys.exit(9)
+with open(os.environ["FAKE_LOG"]) as fh:
+    first = sum('"tool": "agy"' in line for line in fh) == 1
+if mode == "silent_once":
+    mode = "silent" if first else "pass"
+if mode == "quota_once":
+    mode = "quota_soon" if first else "pass"
+if mode in ("quota_soon", "quota_far"):
+    resets = "1s" if mode == "quota_soon" else "3h2m"
+    sys.stderr.write("error: Individual quota reached. Resets in %s.\n" % resets)
+    sys.stderr.write('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in %s.","retryable":true}\n' % resets)
+    sys.exit(3)
 if mode == "silent":
     sys.stderr.write("jetski: no output produced, a tool was auto-denied\n"); sys.exit(0)
 if mode == "dead":
@@ -201,6 +212,85 @@ def test_empty_output_with_exit_zero_is_unreachable_and_keeps_stderr(env):
     assert "no output" in out["error"] and "auto-denied" in out["error"]
 
 
+def test_review_lost_to_a_denied_tool_runs_once_more_and_returns_its_verdict(env):
+    rc, out, p = review(env, mode="silent_once")
+    assert rc == 0
+    assert out["verdict"] == "PASS"
+    first, second = (c["argv"][c["argv"].index("-p") + 1] for c in calls(env, "agy"))
+    assert second.startswith(first)
+    assert "headless mode denied the read" in second
+    assert "headless mode denied the read" not in first
+    assert Path(out["work_dir"], "prompt.txt").read_text() == second
+    assert "running the review once more" in p.stderr
+
+
+def test_review_denied_twice_is_unreachable_after_two_runs(env):
+    rc, out, _ = review(env, mode="silent")
+    assert rc == 3
+    assert "auto-denied" in out["error"]
+    assert len(calls(env, "agy")) == 2
+
+
+def test_review_refused_for_quota_waits_for_the_reset_and_returns_its_verdict(env):
+    start = time.monotonic()
+    rc, out, p = review(env, mode="quota_once")
+    assert rc == 0
+    assert out["verdict"] == "PASS"
+    assert len(calls(env, "agy")) == 2
+    assert time.monotonic() - start >= 1
+    assert "the model quota resets in 1s" in p.stderr
+
+
+def test_quota_wait_at_the_configured_maximum_still_runs_once_more(env):
+    env["env"]["NEON_REVIEW_QUOTA_WAIT_MAX"] = "1"
+    rc, out, _ = review(env, mode="quota_once")
+    assert rc == 0
+    assert len(calls(env, "agy")) == 2
+
+
+def test_quota_wait_set_to_zero_reports_a_spent_quota_at_once(env):
+    env["env"]["NEON_REVIEW_QUOTA_WAIT_MAX"] = "0"
+    rc, out, _ = review(env, mode="quota_soon")
+    assert rc == 3
+    assert "Resets in 1s" in out["error"]
+    assert len(calls(env, "agy")) == 1
+
+
+@pytest.mark.parametrize("err,want", [
+    ("error: Individual quota reached. Resets in 5m58s.\nAGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\"}", 358),
+    ("AGY_ERROR: RESOURCE_EXHAUSTED (code 429). Resets in 5m 58s.", 358),
+    ("RESOURCE_EXHAUSTED: Resets in 1h2m3s", 3723),
+    ("RESOURCE_EXHAUSTED: Resets in 40s", 40),
+    ("RESOURCE_EXHAUSTED with no reset time", None),
+    ("backend down. Resets in 5m", None),
+])
+def test_quota_reset_is_read_in_any_order_and_spacing(err, want):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    assert nr.quota_reset_s(err) == want
+
+
+def test_quota_that_resets_hours_away_is_reported_at_once(env):
+    rc, out, _ = review(env, mode="quota_far")
+    assert rc == 3
+    assert "Resets in 3h2m" in out["error"]
+    assert len(calls(env, "agy")) == 1
+
+
+def test_dead_backend_is_not_run_again(env):
+    rc, _, _ = review(env, mode="dead")
+    assert rc == 3
+    assert len(calls(env, "agy")) == 1
+
+
+def test_prompt_names_the_scratch_directory_as_the_only_other_readable_root(env):
+    review(env)
+    (call,) = calls(env, "agy")
+    prompt = call["argv"][call["argv"].index("-p") + 1]
+    scratch = call["argv"][call["argv"].index("--add-dir") + 1]
+    assert f"Read only files under the current directory and under {scratch}." in prompt
+
+
 def test_pass_with_high_finding_is_overridden_to_fail(env):
     rc, out, _ = review(env, mode="passwithhigh")
     assert rc == 1
@@ -246,23 +336,34 @@ def _reap(pid: int) -> None:
         pass
 
 
+def timed_out_review_with_grandchild(env, mode: str) -> int:
+    """Time a review out after the fake agy has started its grandchild, and return the grandchild's pid.
+
+    A fixed short timeout races the fake's own startup on a busy host, so the
+    timeout doubles until the grandchild's pid file exists.
+    """
+    kid_file = Path(str(env["log"]) + ".kid")
+    for timeout in (1, 2, 4, 8, 16):
+        kid_file.unlink(missing_ok=True)
+        rc, out, _ = review(env, "--timeout", str(timeout), mode=mode)
+        assert rc == 1
+        assert out["verdict"] == "timeout"
+        if kid_file.exists() and kid_file.read_text().strip():
+            return int(kid_file.read_text())
+    raise AssertionError("fake agy never started its grandchild inside a 16 s timeout")
+
+
 def test_timeout_kills_the_whole_process_group(env):
     # A timed-out child used to leave its own children running: a mutator
     # outlived its review by 26 minutes and held a worktree.
-    rc, out, _ = review(env, "--timeout", "1", mode="timeout_grandchild")
-    assert rc == 1
-    assert out["verdict"] == "timeout"
-    kid = _kid(env)
+    kid = timed_out_review_with_grandchild(env, "timeout_grandchild")
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} survived the timeout")
 
 
 def test_timeout_escalates_to_sigkill_when_sigterm_is_ignored(env):
-    rc, out, _ = review(env, "--timeout", "1", mode="stubborn_grandchild")
-    assert rc == 1
-    assert out["verdict"] == "timeout"
-    kid = _kid(env)
+    kid = timed_out_review_with_grandchild(env, "stubborn_grandchild")
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} that ignores SIGTERM survived")

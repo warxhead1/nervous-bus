@@ -1,4 +1,4 @@
-name: System Resource Tests
+name: Host Load, Needs-you and Argshape Tests
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
     # A fork's pull request never runs on our own machine. tools/check_self_hosted_guard.py enforces this.
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, nervous-bus]
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Configure Python PATH
         run: |
