@@ -1,6 +1,6 @@
 name: Runner Guard
 
-# Fails when a self-hosted job could be started by a fork's pull request.
+# Fails on a GitHub-hosted runner, or a self-hosted job a fork's pull request could start.
 on:
   push:
     branches: [main]
