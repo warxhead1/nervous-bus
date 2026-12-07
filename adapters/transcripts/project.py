@@ -174,9 +174,15 @@ def _generic_layout(path: str) -> Optional[str]:
     return None
 
 
+class ProbeFailed(Exception):
+    """git could not be asked (timeout or exec failure): the answer is unknown, which
+    is not the same as 'not a repository'."""
+
+
 @functools.lru_cache(maxsize=1 << 16)
 def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
-    """(name, repo directory) of the repository path belongs to, when path exists."""
+    """(name, repo directory) of the repository path belongs to, when path exists.
+    Raises ProbeFailed when git could not answer; failures are never cached."""
     if not os.path.isdir(path):
         return None
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
@@ -187,8 +193,8 @@ def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
             ["git", "-C", path, "rev-parse", "--git-common-dir"],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_S, env=env,
         ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ProbeFailed(path) from e
     if not out:
         return None
     common = os.path.normpath(out if os.path.isabs(out) else os.path.join(path, out))
@@ -208,7 +214,10 @@ def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
 
 
 def _git_project(path: str, home: str) -> Optional[str]:
-    hit = _git_repo(path, home)
+    try:
+        hit = _git_repo(path, home)
+    except ProbeFailed:
+        return None
     return _usable(hit[0]) if hit else None
 
 
@@ -239,7 +248,10 @@ def _container_repo(container: str, home: str) -> Optional[str]:
     for kid in kids[:_PROBE_KIDS]:
         if time.monotonic() > deadline:        # a hung mount must not stall a caller
             return None
-        hit = _git_repo(kid, home)
+        try:
+            hit = _git_repo(kid, home)
+        except ProbeFailed:                   # an unknown voter: no name may win
+            return None
         if hit is None or hit[1] == kid:      # not a repo, or a standalone clone
             continue
         name = _usable(hit[0])
@@ -284,7 +296,10 @@ def _is_checkout(name: str, root_list: tuple, home: str) -> bool:
     """True when name is itself a checkout under some root (not just a lane's name)."""
     for r in root_list:
         path = os.path.join(r, name)
-        hit = _git_repo(path, home)
+        try:
+            hit = _git_repo(path, home)
+        except ProbeFailed:
+            continue
         if hit and hit[1] == path:
             return True
     return False

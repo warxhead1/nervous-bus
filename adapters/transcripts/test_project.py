@@ -226,6 +226,54 @@ def test_conflicting_survivors_do_not_vote(home):
     assert project.project_of(str(lane / "agent-deadbeef0123")) == "mixed"
 
 
+def _lane_with_two_repos(home):
+    a, b = _repo(home / "projects/repo-a"), _repo(home / "projects/repo-b")
+    lane = home / "data2/worktrees/mixed"
+    lane.mkdir()
+    _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
+    _git("worktree", "add", "-q", "-b", "y", str(lane / "wb"), cwd=b)
+    return lane
+
+
+@needs_git
+@pytest.mark.parametrize("failure", [
+    subprocess.TimeoutExpired(cmd="git", timeout=1),
+    OSError("probe failed"),
+])
+def test_a_voter_that_could_not_be_probed_never_lets_one_name_win(home, monkeypatch, failure):
+    lane = _lane_with_two_repos(home)
+    real_run = subprocess.run
+
+    def run(cmd, *a, **kw):
+        if str(lane / "wa") in cmd:
+            raise failure
+        return real_run(cmd, *a, **kw)
+
+    project._git_repo.cache_clear()
+    project._resolve.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", run)
+    assert project.project_of(str(lane / "agent-deadbeef0123")) == "mixed"
+
+
+@needs_git
+def test_a_failed_probe_is_not_cached(home, monkeypatch):
+    lane = _lane_with_two_repos(home)
+    real_run = subprocess.run
+    calls = {"n": 0}
+
+    def flaky(cmd, *a, **kw):
+        if str(lane / "wa") in cmd and calls["n"] == 0:
+            calls["n"] += 1
+            raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+        return real_run(cmd, *a, **kw)
+
+    project._git_repo.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", flaky)
+    with pytest.raises(project.ProbeFailed):
+        project._git_repo(str(lane / "wa"), str(home))
+    assert project._git_repo(str(lane / "wa"), str(home))[0] == "repo-a"
+
+
 @needs_git
 def test_repo_outside_every_root_is_named_by_git(home):
     repo = _repo(home / "elsewhere" / "myrepo")
