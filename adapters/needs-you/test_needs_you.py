@@ -1330,6 +1330,17 @@ ERRAND_BULLETS = [
     "Review the screenshot at `out/sheet.png`.",
     "Approve version 2.1 of the licence in the vendor portal.",
     "Open the door for the technician, or leave the key under the mat.",
+    "Picking up the parcel at the door.",
+    "Pickup the parcel at the door.",
+    "Should install the updated TV app.",
+    "OK today: reboot the router.",
+    "Confirm iframe loads on mobile.",
+    "Decided to keep the old branch; push when ready.",
+    "Ratifying is done; restart the service.",
+    "Rule one out and restart the service.",
+    "Choosers screen on the TV is stuck.",
+    "Whichever TV is free, restart it.",
+    "Do youtube login on the TV.",
 ]
 DECIDED_BULLETS = [
     "dec-0123abcd",

@@ -180,8 +180,8 @@ _URL_RE = re.compile(r"(?:https?|hearth|file)://[^\s<>)\]]+", re.I)
 _DECISION_LEAD_RE = re.compile(
     r"^\W*(?:decide|ratify|rule\s+on|pick(?!\s+(?:up|out)\b)|choose|"
     r"tell\s+me\s+whether|should\s+(?:i|we)|whether|which|"
-    r"(?:do|does|did|would|will|can|could|is|are)\s+(?:you|we|i|it|this|that|the)\b|"
-    r"(?:ok|okay)\s+to|confirm\s+(?:that|whether|if))",
+    r"(?:do|does|did|would|will|can|could)\s+(?:you|we)|"
+    r"(?:ok|okay)\s+to|confirm\s+(?:that|whether|if))\b",
     re.I,
 )
 _AWAITS_RULING_RE = re.compile(r"\bawaits?\s+(?:a|an|your)\s+(?:ruling|decision)\b", re.I)
