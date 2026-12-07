@@ -29,7 +29,7 @@ if mode in ("timeout_grandchild", "stubborn_grandchild"):
     if mode == "stubborn_grandchild":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     # SIG_IGN is inherited across exec, so the stubborn kid ignores SIGTERM too.
-    kid = subprocess.Popen(["sleep", "30"])
+    kid = subprocess.Popen(["sleep", "300"])
     with open(os.environ["FAKE_LOG"] + ".kid", "w") as fh:
         fh.write(str(kid.pid))
     sys.stdout.write("partial review\n"); sys.stdout.flush()
@@ -216,8 +216,11 @@ def test_review_lost_to_a_denied_tool_runs_once_more_and_returns_its_verdict(env
     rc, out, p = review(env, mode="silent_once")
     assert rc == 0
     assert out["verdict"] == "PASS"
-    first, second = calls(env, "agy")
-    assert second["argv"][second["argv"].index("-p") + 1].startswith(first["argv"][first["argv"].index("-p") + 1])
+    first, second = (c["argv"][c["argv"].index("-p") + 1] for c in calls(env, "agy"))
+    assert second.startswith(first)
+    assert "headless mode denied the read" in second
+    assert "headless mode denied the read" not in first
+    assert Path(out["work_dir"], "prompt.txt").read_text() == second
     assert "running the review once more" in p.stderr
 
 
@@ -236,6 +239,35 @@ def test_review_refused_for_quota_waits_for_the_reset_and_returns_its_verdict(en
     assert len(calls(env, "agy")) == 2
     assert time.monotonic() - start >= 1
     assert "the model quota resets in 1s" in p.stderr
+
+
+def test_quota_wait_at_the_configured_maximum_still_runs_once_more(env):
+    env["env"]["NEON_REVIEW_QUOTA_WAIT_MAX"] = "1"
+    rc, out, _ = review(env, mode="quota_once")
+    assert rc == 0
+    assert len(calls(env, "agy")) == 2
+
+
+def test_quota_wait_set_to_zero_reports_a_spent_quota_at_once(env):
+    env["env"]["NEON_REVIEW_QUOTA_WAIT_MAX"] = "0"
+    rc, out, _ = review(env, mode="quota_soon")
+    assert rc == 3
+    assert "Resets in 1s" in out["error"]
+    assert len(calls(env, "agy")) == 1
+
+
+@pytest.mark.parametrize("err,want", [
+    ("error: Individual quota reached. Resets in 5m58s.\nAGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\"}", 358),
+    ("AGY_ERROR: RESOURCE_EXHAUSTED (code 429). Resets in 5m 58s.", 358),
+    ("RESOURCE_EXHAUSTED: Resets in 1h2m3s", 3723),
+    ("RESOURCE_EXHAUSTED: Resets in 40s", 40),
+    ("RESOURCE_EXHAUSTED with no reset time", None),
+    ("backend down. Resets in 5m", None),
+])
+def test_quota_reset_is_read_in_any_order_and_spacing(err, want):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    assert nr.quota_reset_s(err) == want
 
 
 def test_quota_that_resets_hours_away_is_reported_at_once(env):

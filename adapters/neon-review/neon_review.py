@@ -30,9 +30,9 @@ DEFAULT_TIMEOUT_S = 1800
 GATE_TIMEOUT_S = 600
 
 
-def _env_seconds(name: str, default: int) -> int:
+def _env_seconds(name: str, default: int, floor: int = 1) -> int:
     raw = os.environ.get(name, "")
-    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else default
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) >= floor else default
 
 
 GROUP_GRACE_S = 5
@@ -515,8 +515,10 @@ DENIED_RETRY_NOTE = (
     "\nThe previous attempt at this review produced no output: it asked for a file outside those two"
     " directories and headless mode denied the read. Do not repeat that read.\n"
 )
-_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED.*?Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.S)
-QUOTA_WAIT_MAX_S = _env_seconds("NEON_REVIEW_QUOTA_WAIT_MAX", 900)
+_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota reached", re.I)
+_RESETS_RE = re.compile(r"Resets in\s+(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?", re.I)
+# 0 turns the quota wait off.
+QUOTA_WAIT_MAX_S = _env_seconds("NEON_REVIEW_QUOTA_WAIT_MAX", 900, floor=0)
 QUOTA_SLACK_S = 2
 
 
@@ -531,12 +533,20 @@ def second_run(ran: tuple[str, int, str, bool]) -> tuple[int, str, str] | None:
         return None
     if _DENIED_RE.search(err):
         return 0, DENIED_RETRY_NOTE, "a denied tool call ended the review with no output"
-    m = _QUOTA_RE.search(err)
-    if m and any(m.groups()):
-        h, mi, sec = (int(g or 0) for g in m.groups())
-        wait = h * 3600 + mi * 60 + sec
-        if wait <= QUOTA_WAIT_MAX_S:
-            return wait + QUOTA_SLACK_S, "", f"the model quota resets in {wait}s"
+    wait = quota_reset_s(err)
+    if wait is not None and wait <= QUOTA_WAIT_MAX_S:
+        return wait + QUOTA_SLACK_S, "", f"the model quota resets in {wait}s"
+    return None
+
+
+def quota_reset_s(err: str) -> int | None:
+    """Seconds until the quota resets, when stderr reports a spent quota and says when it resets."""
+    if not _QUOTA_RE.search(err):
+        return None
+    for m in _RESETS_RE.finditer(err):
+        if any(m.groups()):
+            h, mi, sec = (int(g or 0) for g in m.groups())
+            return h * 3600 + mi * 60 + sec
     return None
 
 
@@ -629,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"neon-review: {why}; running the review once more\n")
             time.sleep(wait)
             cmd[2] = prompt + note
+            (work / "prompt.txt").write_text(cmd[2])
             ran = run_agy(cmd, repo, args.timeout)
     finally:
         remove_new_artifacts(repo, before)
