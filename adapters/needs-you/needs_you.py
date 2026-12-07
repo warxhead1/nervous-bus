@@ -66,6 +66,7 @@ SLUG_MAX = 32
 HOOK_TIMEOUT = 0.2
 CLI_TIMEOUT = 2.0
 MEDIA_UPLOAD_TIMEOUT = 15.0
+LOOKUP_TIMEOUT = 1.5  # one read of the whole decision list, longer than a single row takes
 LATEST_KEEP_S = MEDIA_UPLOAD_TIMEOUT + 3600  # no uploader that could read it lives longer
 MIGRATE_MAX_AGE_DAYS = 7.0
 
@@ -86,7 +87,11 @@ DECISION_ID_RE = re.compile(
 DECISION_LINK_RE = re.compile(r"hearth://decisions/(?!ny-)[^\s<>]+", re.I)
 # A card's viewer_url. Its id need not start with dec- or src-.
 VIEWER_LINK_RE = re.compile(
-    r"https?://[^\s<>()\[\]]*[?&]decision=(?!ny-)([A-Za-z0-9][A-Za-z0-9_.-]*)", re.I)
+    r"https?://[^\s<>()\[\]]*[?&]decision=(?!ny-)([A-Za-z0-9][A-Za-z0-9_.%-]*)", re.I)
+# Words joined as every card id is. A block without one is not worth a lookup.
+ID_SHAPED_RE = re.compile(r"[A-Za-z0-9][-_][A-Za-z0-9]")
+LOOKUP_WARNING = ("needs-you: Hearth did not answer, so only dec- and src- ids were "
+                  "checked for links")
 _MD_APP_LINK_RE = re.compile(r"\[([^\]\n]*)\]\((hearth://[^\s()<>]+)\)")
 PROSE_PATH_RE = re.compile(r"hearth\s*(?:→|->)", re.I)
 PROSE_PATH_HINT = ("needs-you: name the exact tap path or file a decision; "
@@ -183,14 +188,26 @@ def has_decision_id(item: str) -> bool:
                 or VIEWER_LINK_RE.search(item))
 
 
-def unlinked_ids(item: str) -> list[str]:
-    """The dec-/src- ids a bullet names without a link that carries them."""
+def named_ids(item: str, cards: dict[str, dict] | None) -> list[str]:
+    """The decision ids a bullet writes out: dec-/src- by shape, any other id Hearth holds."""
+    prose = _URL_RE.sub(" ", item)
+    refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(prose)]
+    refs += [
+        ref for ref in cards or {}
+        if ref in prose and not ref.startswith("ny-")
+        and re.search(rf"(?<![A-Za-z0-9_/-]){re.escape(ref)}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", prose)
+    ]
+    return list(dict.fromkeys(refs))
+
+
+def unlinked_ids(item: str, cards: dict[str, dict] | None) -> list[str]:
+    """The ids a bullet names without a link to their card."""
     urls = _URL_RE.findall(item)
-    out: list[str] = []
-    for m in DECISION_ID_RE.finditer(item):
-        ref = m.group(1).rstrip("-_")
+    out = []
+    for ref in named_ids(item, cards):
         carried = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])")
-        if ref not in out and not any(carried.search(u) for u in urls):
+        viewer = ((cards or {}).get(ref) or {}).get("viewer_url")
+        if not any(u == viewer or carried.search(urllib.parse.unquote(u)) for u in urls):
             out.append(ref)
     return out
 
@@ -242,7 +259,7 @@ def is_decision_shaped(item: str) -> bool:
 
 
 _TICKED_ID_RE = re.compile(r"`([A-Za-z0-9][A-Za-z0-9_.-]*-[A-Za-z0-9_.-]+)`")
-POINTER_LOOKUPS = 6
+MAX_LINK_LINES = 6
 
 
 def decision_refs(item: str) -> list[str]:
@@ -250,7 +267,7 @@ def decision_refs(item: str) -> list[str]:
     backticked hyphenated tokens (`growth-gap-adc1d857`). ny- ids are excluded."""
     refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(item)]
     refs += [m.group(0).split("/decisions/", 1)[1].rstrip(".,;:>") for m in DECISION_LINK_RE.finditer(item)]
-    refs += [m.group(1).rstrip(".") for m in VIEWER_LINK_RE.finditer(item)]
+    refs += [urllib.parse.unquote(m.group(1).rstrip(".")) for m in VIEWER_LINK_RE.finditer(item)]
     refs += _TICKED_ID_RE.findall(item)
     out: list[str] = []
     for r in refs:
@@ -259,17 +276,20 @@ def decision_refs(item: str) -> list[str]:
     return out
 
 
-def lookup_decision(client, ref: str) -> dict | None:
-    """The decision Hearth holds under ref; None when it cannot say."""
-    st, body = client.get(f"/api/decisions/{urllib.parse.quote(ref, safe='')}")
-    return body if st == 200 and isinstance(body, dict) else None
+def fetch_cards(client) -> dict[str, dict] | None:
+    """Hearth's recent decisions by id, in one request; None when it cannot say."""
+    st, body = client.get("/api/decisions")
+    if st != 200 or not isinstance(body, dict):
+        return None
+    return {str(r["decision_id"]): r for r in body.get("decisions") or []
+            if isinstance(r, dict) and r.get("decision_id")}
 
 
-def link_reason(refs: list[str], client) -> str:
+def link_reason(refs: list[str], cards: dict[str, dict] | None) -> str:
     """The link block reason, with the line to paste for each bare id."""
     lines = []
-    for ref in refs[:POINTER_LOOKUPS]:
-        row = lookup_decision(client, ref) or {}
+    for ref in refs[:MAX_LINK_LINES]:
+        row = (cards or {}).get(ref) or {}
         title = " ".join(str(row.get("title") or "").replace("[", "(").replace("]", ")").split())
         url = str(row.get("viewer_url") or "")
         if title and url.startswith(("https://", "http://")):
@@ -279,23 +299,15 @@ def link_reason(refs: list[str], client) -> str:
     return "\n".join([LINK_BLOCK_REASON, *lines])
 
 
-def drop_pointer_items(items: list[str], client) -> list[str]:
+def drop_pointer_items(items: list[str], cards: dict[str, dict] | None) -> list[str]:
     """Drop items that only point at decisions already pending in Hearth. Those
     decisions are their own cards in the queue, so an errand that names them is a
     second card with no buttons. An item stays unless every id it names resolves to
-    a pending decision; a failed or over-budget lookup keeps it."""
-    pending: dict[str, bool] = {}
+    a pending decision."""
     kept: list[str] = []
     for item in items:
         refs = decision_refs(item)
-        if not refs:
-            kept.append(item)
-            continue
-        for r in refs:
-            if r in pending or len(pending) >= POINTER_LOOKUPS:
-                continue
-            pending[r] = (lookup_decision(client, r) or {}).get("status") == "pending"
-        if not all(pending.get(r) for r in refs):
+        if not refs or any(((cards or {}).get(r) or {}).get("status") != "pending" for r in refs):
             kept.append(item)
     return kept
 
@@ -1187,19 +1199,25 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
             return None
         log("block_missing", data, tail=reply[-160:])
         return {"decision": "block", "reason": BLOCK_REASON}
-    if items and any(is_decision_shaped(i) and not has_decision_id(i) for i in items):
-        if not already_blocked(session_id, turn_id or reply[-200:]):
-            choice = any(is_choice_shaped(i) and not has_decision_id(i) for i in items)
-            log("block_choice" if choice else "block_decision", data, tail=reply[-160:])
-            return {"decision": "block",
-                    "reason": CHOICE_BLOCK_REASON if choice else DECISION_BLOCK_REASON}
-    refs = list(dict.fromkeys(r for i in bullets(reply) or [] for r in unlinked_ids(i)))
+    raw = bullets(reply) or []
+    cards = None
+    if any(ID_SHAPED_RE.search(b) for b in raw):
+        cards = fetch_cards(_HearthClient(timeout=LOOKUP_TIMEOUT, total_budget=LOOKUP_TIMEOUT))
+        if cards is None:
+            print(LOOKUP_WARNING, file=sys.stderr)
+    prose = [i for i, b in zip(items, raw)
+             if is_decision_shaped(i) and not has_decision_id(i) and not named_ids(b, cards)]
+    if prose and not already_blocked(session_id, turn_id or reply[-200:]):
+        choice = any(is_choice_shaped(i) for i in prose)
+        log("block_choice" if choice else "block_decision", data, tail=reply[-160:])
+        return {"decision": "block",
+                "reason": CHOICE_BLOCK_REASON if choice else DECISION_BLOCK_REASON}
+    refs = list(dict.fromkeys(r for b in raw for r in unlinked_ids(b, cards)))
     if refs and not already_blocked(session_id, turn_id or reply[-200:]):
         log("block_link", data, tail=reply[-160:])
-        client = _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT)
-        return {"decision": "block", "reason": link_reason(refs, client)}
+        return {"decision": "block", "reason": link_reason(refs, cards)}
     if items:
-        items = drop_pointer_items(items, _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT))
+        items = drop_pointer_items(items, cards)
         if not items:
             log("pointer_items_only", data)
     cwd = data.get("cwd") or os.getcwd()

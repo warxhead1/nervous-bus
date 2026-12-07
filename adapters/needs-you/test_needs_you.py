@@ -685,15 +685,17 @@ class FakeHearthDecisions(unittest.TestCase):
             srv.decisions[did] = {"decision_id": did, "kind": "choice", "status": "pending"}
         srv.decisions["growth-gap-done"] = {"decision_id": "growth-gap-done", "kind": "choice",
                                             "status": "answered"}
-        with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": ""}):
+        a, b, done = (f"[card]({VIEWER}growth-gap-{n})" for n in ("aaa111", "bbb222", "done"))
+        with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": ""}), \
+                mock.patch.object(ny, "LOOKUP_TIMEOUT", 10.0):
             # Every item points at pending decisions: no ny- card at all.
-            self._run_hook("p1", "Done.\n\n**Needs you:**\n- Answer `growth-gap-aaa111` and `growth-gap-bbb222`.")
+            self._run_hook("p1", f"Done.\n\n**Needs you:**\n- Answer {a} and `growth-gap-bbb222` {b}.")
             self.assertNotIn("ny-p1", srv.decisions)
             # A real ask survives beside a pointer; only it reaches the card.
-            self._run_hook("p2", "Done.\n\n**Needs you:**\n- Answer `growth-gap-aaa111`.\n- Mint the token")
+            self._run_hook("p2", f"Done.\n\n**Needs you:**\n- Answer {a}.\n- Mint the token")
             self.assertEqual(srv.decisions["ny-p2"]["title"], "Mint the token")
             # A settled or unknown id keeps the item: the pointer has nothing to point at.
-            self._run_hook("p3", "Done.\n\n**Needs you:**\n- Answer `growth-gap-done`.")
+            self._run_hook("p3", f"Done.\n\n**Needs you:**\n- Answer {done}.")
             self.assertIn("ny-p3", srv.decisions)
             self._run_hook("p4", "Done.\n\n**Needs you:**\n- Merge branch `growth-state` by hand.")
             self.assertIn("ny-p4", srv.decisions)
@@ -707,7 +709,7 @@ class FakeHearthDecisions(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": f"http://127.0.0.1:{dead_port}",
                                           "HEARTH_API_TOKEN": "tok"}):
             items = ["Answer `growth-gap-aaa111`."]
-            self.assertEqual(ny.drop_pointer_items(items, client), items)
+            self.assertEqual(ny.drop_pointer_items(items, ny.fetch_cards(client)), items)
 
     def test_offline_cache_and_replay_on_next_successful_run(self):
         # Allocate a closed port so Hearth is unreachable
@@ -1500,8 +1502,8 @@ class DecisionLink(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": ""})
         env.start()
         self.addCleanup(env.stop)
-        # The lookup shares the hook's tight budget, which a busy host can exceed.
-        budget = mock.patch.object(ny, "HOOK_TIMEOUT", 10.0)
+        # A busy host can exceed the real budget, which is not what these tests are about.
+        budget = mock.patch.object(ny, "LOOKUP_TIMEOUT", 10.0)
         budget.start()
         self.addCleanup(budget.stop)
         return srv
@@ -1539,6 +1541,41 @@ class DecisionLink(unittest.TestCase):
         out = self.stop(f"dec-0123abc [Other]({VIEWER}dec-0123abcd)")
         self.assertIn("viewer_url of dec-0123abc>", out["reason"])
         self.assertNotIn("dec-0123abcd>", out["reason"])
+
+    def test_any_id_hearth_holds_blocks_until_the_bullet_links_its_card(self):
+        card = {"title": "Repo home", "viewer_url": VIEWER + "repo-home-7"}
+        self.serve(**{"repo-home-7": card, "shelf_layout": {**card, "status": "answered"}})
+        for n, bullet in enumerate(("Answer `repo-home-7`.", "repo-home-7", "Rule on repo-home-7",
+                                    "See `shelf_layout` https://example.com/x")):
+            with self.subTest(bullet=bullet):
+                out = self.stop(bullet, uid=f"held{n}")
+                self.assertTrue(out["reason"].startswith(ny.LINK_BLOCK_REASON), out["reason"])
+                self.assertIn(f"- [Repo home]({VIEWER}repo-home-7)", out["reason"])
+        linked = f"[Repo home]({VIEWER}repo-home-7)"
+        for n, bullet in enumerate((linked, f"repo-home-7: {linked}")):
+            with self.subTest(bullet=bullet):
+                self.assertIsNone(self.stop(bullet, uid=f"linked{n}"))
+
+    def test_a_card_id_inside_a_longer_name_is_not_that_card(self):
+        self.serve(**{"repo-home-7": {}})
+        for n, bullet in enumerate(("Delete branch repo-home-70 by hand.", "Open docs/repo-home-7 and sign it.",
+                                    "Print repo-home-7.pdf for the office.")):
+            with self.subTest(bullet=bullet):
+                self.assertIsNone(self.stop(bullet, uid=f"longer{n}"))
+
+    def test_hearth_is_read_once_and_only_for_a_block_that_could_hold_an_id(self):
+        srv = self.serve(**{"repo-home-7": {}, "dec-0123abcd": {}})
+        reads = lambda: [p for m, p, _ in srv.requests if m == "GET"]
+        self.assertIsNone(self.stop("Mint the token", uid="none"))
+        self.assertEqual(reads(), [])
+        self.stop_many("repo-home-7", "dec-0123abcd", f"[a]({VIEWER}repo-home-7)")
+        self.assertEqual(reads(), ["/api/decisions"])
+
+    def test_an_unreachable_hearth_keeps_only_the_prefix_rule(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertIsNone(self.stop("Merge branch repo-home-7 by hand.", uid="down1"))
+        self.assertIn(ny.LOOKUP_WARNING, err.getvalue())
+        self.assertEqual(self.stop("dec-0123abcd", uid="down2")["decision"], "block")
 
     def test_a_bare_prose_decision_keeps_the_decision_reason(self):
         out = self.stop_many(BARE_ID_BULLETS[0], DECISION_BULLETS[11])
