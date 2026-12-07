@@ -2,6 +2,7 @@ import fcntl
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
@@ -95,6 +96,7 @@ class Extract(unittest.TestCase):
 class Hook(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = mock.patch.object(ny, "SESSIONS", self.tmp / "sessions")
         self.home.start()
         self.logdir = mock.patch.object(ny, "HOME", self.tmp)
@@ -613,6 +615,7 @@ class _FakeHearth:
 class FakeHearthDecisions(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.patches = [
             mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
             mock.patch.object(ny, "HOME", self.tmp),
@@ -1009,6 +1012,7 @@ class FakeHearthDecisions(unittest.TestCase):
 class ChoiceDetectionAndMedia(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.patches = [
             mock.patch.object(ny, "SESSIONS", self.tmp / "sessions"),
             mock.patch.object(ny, "HOME", self.tmp),
@@ -1073,7 +1077,8 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
             child.wait()
 
     def _join_uploader(self):
-        self.assertEqual(self.uploaders.pop().wait(timeout=HANG_S), 0)
+        self.assertEqual(self.uploaders[-1].wait(timeout=HANG_S), 0)
+        self.uploaders.pop()  # only now: a wait that times out leaves it for the reaper
 
     def _gated(self, name: str) -> tuple[Path, str]:
         """A gate file, and the lines that hold a fake hearth-ask until the test creates it."""
@@ -1484,6 +1489,7 @@ class UploaderOvertaken(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.srv = _FakeHearth()
         self.addCleanup(self.srv.close)
         self.turns = 0
@@ -1523,11 +1529,11 @@ class UploaderOvertaken(unittest.TestCase):
                 during_upload()
             return [self.URI], None
 
-        def sync(entry, timeout):
+        def sync(entry, timeout, **kw):
             if during_post and entry.get("media") and not fired:  # the uploader's own post
                 fired.append(True)
                 during_post()
-            return real(entry, timeout=timeout)
+            return real(entry, timeout=timeout, **kw)
 
         with mock.patch.object(ny, "upload_local_media", upload), \
                 mock.patch.object(ny, "sync_entry_to_hearth", sync):
@@ -1641,6 +1647,56 @@ class UploaderOvertaken(unittest.TestCase):
         with mock.patch.object(ny._HearthClient, "request", request):
             self._upload()
         self.assertEqual((self._cache()["synced"], self._cache().get("pending_sync")), (True, False))
+
+    def _answering(self, method, reply):
+        """Hearth answers one method with reply and the others as usual."""
+        real = ny._HearthClient.request
+
+        def request(client, verb, path, body=None):
+            return reply if verb == method else real(client, verb, path, body)
+
+        return mock.patch.object(ny._HearthClient, "request", request)
+
+    def test_a_rejected_media_post_is_not_replayed_later(self):
+        self._first_turn()
+        with self._answering("POST", (502, {"error": "bad gateway"})):
+            self._upload()
+        self._card()["status"] = "answered"
+        ny.list_entries()
+        self.assertEqual(self._card()["status"], "answered")
+
+    def test_an_unreachable_status_check_keeps_the_cache(self):
+        self._first_turn()
+        before = self._cache()
+        with self._answering("GET", (None, None)):
+            self._upload()
+        self.assertEqual(self._cache(), before)
+
+    def test_a_newer_turn_survives_a_post_that_hearth_drops(self):
+        self._first_turn()
+        down = self._answering("POST", (None, None))
+
+        def newer_turn_then_outage():
+            self._turn("\n- plug in the drive")
+            down.start()
+            self.addCleanup(down.stop)
+
+        self._upload(during_post=newer_turn_then_outage)
+        down.stop()
+        self.assertEqual((self._cache()["items"], self._cache()["synced"]),
+                         (["plug in the drive"], True))
+        self._card()["status"] = "answered"
+        ny.list_entries()
+        self.assertEqual(self._card()["status"], "answered")
+
+    def test_a_card_hearth_never_got_stays_queued_with_its_media(self):
+        for reply in ((None, None), (502, {"error": "bad gateway"})):
+            with self.subTest(reply[0]):
+                with self._answering("POST", reply):
+                    self._first_turn()
+                    self._upload()
+                self.assertEqual((self._cache()["media"], self._cache()["pending_sync"]),
+                                 ([self.URI], True))
 
     def test_a_second_uploader_for_the_same_turn_does_nothing(self):
         self._first_turn()
