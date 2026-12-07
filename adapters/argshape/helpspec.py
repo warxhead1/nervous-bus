@@ -235,7 +235,10 @@ def run_patient(cmd: list[str], patience: float, cap: float | None = None, **kw)
                     os.killpg(proc.pid, signal.SIGKILL)
                 except OSError:
                     proc.kill()
-                proc.communicate()
+                # Not communicate(): a grandchild that left the group can hold the pipes open.
+                proc.stdout.close()
+                proc.stderr.close()
+                proc.wait()
                 raise
 
 

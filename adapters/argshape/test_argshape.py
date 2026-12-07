@@ -4,9 +4,11 @@ End-to-end cases drive the real hook entry point (`argshape.py hook ...`) as a
 subprocess with JSON on stdin, against a throwaway state dir, a real fake CLI
 (argparse, so its errors and --help are genuine), and a real sqlite database.
 """
+import contextlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -361,6 +363,18 @@ class PatientProbeTests(unittest.TestCase):
                        "print(\"usage: wrapped\")'\ntrue\n")
         self.assertIn(b"usage: wrapped", helpspec.run_patient([path], 0.1).stdout)
 
+    def test_a_detached_grandchild_holding_the_pipes_does_not_outlast_the_cap(self):
+        path = self.sh('setsid sleep 600 &\necho $! > "$0.pid"\nexec sleep 600\n')
+
+        def reap():
+            with contextlib.suppress(OSError, ValueError), open(path + ".pid") as f:
+                os.kill(int(f.read()), signal.SIGKILL)
+
+        self.addCleanup(reap)
+        took = self.elapsed_until_killed([path], 10, cap=10)
+        self.assertTrue(os.path.exists(path + ".pid"), "the grandchild never started")
+        self.assertLess(took, 120)
+
     def test_fallback_flags_share_one_budget(self):
         path = self.script("while True: pass\n")
         for probe in (lambda: helpspec.run_help(path, [], timeout=0.1),
@@ -373,12 +387,21 @@ class PatientProbeTests(unittest.TestCase):
 
     def test_the_failure_and_success_hooks_run_inside_a_budget(self):
         seen = []
-        with mock.patch.object(core, "harness_failure", side_effect=lambda t: seen.append(helpspec._deadline) or True), \
+
+        def look(*args, **kw):
+            seen.append(helpspec._deadline)
+            return True
+
+        ev = {"tool_input": {"command": "x"}, "error": "e"}
+        with mock.patch.object(core, "harness_failure", side_effect=look), \
+                mock.patch.object(core, "_settle_applied", side_effect=look), \
                 mock.patch.object(core.store, "upsert_count"):
-            core.on_failure(mock.Mock(), {}, {"tool_input": {"command": "x"}, "error": "e"})
-        self.assertEqual(len(seen), 1)
-        self.assertIsNotNone(seen[0])
-        self.assertIsNone(helpspec._deadline)
+            for hook in (core.on_failure, core.on_success):
+                seen.clear()
+                hook(mock.MagicMock(), {}, ev)
+                self.assertEqual(len(seen), 1, hook.__name__)
+                self.assertIsNotNone(seen[0], hook.__name__)
+                self.assertIsNone(helpspec._deadline, hook.__name__)
 
     def test_run_help_reads_help_from_a_slow_starting_binary(self):
         path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
