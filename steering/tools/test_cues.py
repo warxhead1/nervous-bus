@@ -74,45 +74,68 @@ def test_post_tool_use_cues_fire_on_traps_and_stay_quiet_on_clean_output():
     assert not post(km, "Bash", {"command": "ls"}, {"stdout": "README.md\nshop/\n"})
 
 
-def test_post_tool_use_cues_are_fast():
+SPAWNING = ("subprocess", "socket", "ssl", "urllib", "http", "asyncio", "multiprocessing", "threading")
+
+
+def test_post_tool_use_cue_path_stays_cheap_by_construction():
+    """A cue that became slow does so by starting a process, scanning directories,
+    reading more than its cue file, or importing something heavy. Each is asserted
+    directly, so host load cannot change the verdict."""
+    import builtins
     import importlib.machinery
     import importlib.util
     import io
-    import time
+    import os
     from contextlib import redirect_stdout
     from unittest import mock
 
     ebd = ROOT / "evidence-before-done" / "hooks" / "cue"
     payload = json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
                           "tool_input": {"command": "pytest"}, "tool_response": {"stdout": "x" * 100000 + "\n1 failed"}})
-    # 1. In-process budget: actual parsing + regex matching over 100KB must stay under 15ms.
     loader = importlib.machinery.SourceFileLoader("cue_perf", str(ebd))
     spec = importlib.util.spec_from_loader("cue_perf", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
-    in_proc = []
-    for _ in range(5):
-        t0 = time.perf_counter()
+
+    def run_once():
         with mock.patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(io.StringIO()):
             assert mod.main() == 0
-        in_proc.append((time.perf_counter() - t0) * 1000)
-    in_proc.sort()
-    assert in_proc[2] < 15.0, f"median in-process cue latency {in_proc[2]:.1f}ms >= 15ms"
 
-    # 2. Subprocess budget: net overhead over bare Python startup stays under 50ms
-    # (avoids flaking when shared CI runners have >30ms interpreter startup).
-    subprocess.run([sys.executable, "-c", "pass"], capture_output=True, text=True)
-    subprocess.run([sys.executable, str(ebd)], input=payload, capture_output=True, text=True)
-    base_times, cue_times = [], []
-    for _ in range(5):
-        t0 = time.perf_counter()
-        subprocess.run([sys.executable, "-c", "pass"], capture_output=True, text=True)
-        base_times.append((time.perf_counter() - t0) * 1000)
-        t0 = time.perf_counter()
-        p = subprocess.run([sys.executable, str(ebd)], input=payload, capture_output=True, text=True)
-        cue_times.append((time.perf_counter() - t0) * 1000)
-        assert p.returncode == 0
-    base_times.sort()
-    cue_times.sort()
-    net_ms = cue_times[2] - base_times[2]
-    assert net_ms < 50.0, f"median net cue latency {net_ms:.1f}ms >= 50ms (cue={cue_times[2]:.1f}ms, py={base_times[2]:.1f}ms)"
+    run_once()  # warm-up: lazy imports and caches settle before counting
+    opened, forbidden = [], []
+
+    real_open = builtins.open
+
+    def counting_open(file, *a, **kw):
+        opened.append(os.fspath(file) if not isinstance(file, int) else file)
+        return real_open(file, *a, **kw)
+
+    def forbid(name):
+        def f(*a, **kw):
+            forbidden.append(name)
+            raise AssertionError(f"cue path called {name}")
+        return f
+
+    with mock.patch.object(builtins, "open", counting_open), \
+            mock.patch("io.open", counting_open), \
+            mock.patch.object(subprocess, "Popen", forbid("subprocess.Popen")), \
+            mock.patch.object(os, "system", forbid("os.system")), \
+            mock.patch.object(os, "scandir", forbid("os.scandir")), \
+            mock.patch.object(os, "listdir", forbid("os.listdir")), \
+            mock.patch.object(os, "walk", forbid("os.walk")):
+        run_once()
+    assert not forbidden, forbidden
+    assert [Path(o).name for o in opened if not isinstance(o, int)] == ["cues.json"], opened
+
+    # Imports run on every hook call, so a heavy one is a per-call cost.
+    probe = (
+        "import sys, importlib.machinery as m\n"
+        "before = set(sys.modules)\n"
+        f"m.SourceFileLoader('cue_imports', {str(ebd)!r}).load_module()\n"
+        "print(' '.join(sorted({n.split('.')[0] for n in set(sys.modules) - before})))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    new = set(out.stdout.split())
+    assert not new & set(SPAWNING), sorted(new & set(SPAWNING))
+    assert new <= set(sys.stdlib_module_names) | {"cue_imports"}, sorted(new - set(sys.stdlib_module_names))
