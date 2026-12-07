@@ -6,8 +6,8 @@ This repository runs only on self-hosted runners, so every `runs-on` must name
 
 A pull request from a fork runs the fork's code. On a self-hosted runner that
 code runs on our own machine. Every job with `self-hosted` in `runs-on`, and
-every job that calls a reusable workflow with `uses`, must either require the same repository in its `if:`, or sit in a workflow that no
-fork can reach. The condition must be the whole `if:` or one of its top-level
+every job that calls a reusable workflow with `uses`, must either require the same
+repository in its `if:`, or sit in a workflow that no fork can reach. The condition must be the whole `if:` or one of its top-level
 `&&` parts. `pull_request_target` with such a job always fails.
 
 usage: check_self_hosted_guard.py [workflow dir]
@@ -28,7 +28,8 @@ def workflow(text):
     """(trigger names, {job name: job}) with every scalar left as the string it was written as."""
     doc = yaml.load(text, Loader=yaml.BaseLoader) or {}
     on = doc.get("on") or []
-    return set([on] if isinstance(on, str) else on), doc.get("jobs") or {}
+    names = [on] if isinstance(on, str) else on
+    return {n.lower() for n in names}, doc.get("jobs") or {}
 
 
 def labels(runs_on):

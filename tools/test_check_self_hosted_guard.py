@@ -77,7 +77,8 @@ class Guard(unittest.TestCase):
         job = 'on: pull_request\njobs:\n  ours:\n    runs-on: [self-hosted]\n    if: "{}"\n'
         either = guard.UNLESS_PULL_REQUEST
         for condition in (f"always() || {guard.GUARD}", f"!({guard.GUARD})", f"!({either})",
-                          f"a && ({either}) || b", f"always() || ({either})", "a && b", f"'{guard.GUARD}'"):
+                          f"a && ({either}) || b", f"always() || ({either})", "a && b", f"'{guard.GUARD}'",
+                          f"{guard.GUARD} && x || y", f"x == '&& {guard.GUARD} &&'"):
             with self.subTest(condition):
                 self.assertEqual(len(guard.problems(job.format(condition))), 1)
         for condition in (guard.GUARD, either, f"({either})", f"github.actor != 'a && b' && ({either})",
@@ -93,6 +94,14 @@ class Guard(unittest.TestCase):
                 self.assertEqual(len(guard.problems(head)), 1)
                 self.assertEqual(len(guard.problems(head + f"    if: {guard.UNLESS_PULL_REQUEST}\n")), 1)
                 self.assertEqual(guard.problems(head + f"    if: {guard.GUARD}\n"), [])
+
+    def test_a_trigger_name_counts_in_any_letter_case(self):
+        job = "jobs:\n  ours:\n    runs-on: [self-hosted]\n"
+        for on in ("Pull_Request", "[push, PULL_REQUEST]", "\n  Issue_Comment:"):
+            with self.subTest(on):
+                self.assertEqual(len(guard.problems(f"on: {on}\n" + job)), 1)
+        guarded = job + f"    if: {guard.GUARD}\n"
+        self.assertEqual(len(guard.problems("on: Pull_Request_Target\n" + guarded)), 1)
 
     def test_this_repo_is_clean(self):
         self.assertTrue(REPO_WORKFLOWS)
