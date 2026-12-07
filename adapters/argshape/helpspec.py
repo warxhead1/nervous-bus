@@ -14,9 +14,12 @@ stdin closed, pagers disabled, no TTY, and a hard timeout.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
+import time
 from dataclasses import dataclass, field
 
 NEVER_RUN = {
@@ -157,6 +160,88 @@ def safe_to_run(path: str, name: str, proven_parser: bool) -> bool:
     return proven_parser or bool(SCRIPT_PARSER_HINT.search(body))
 
 
+PROBE_CAP_S = 25.0   # budget for all probes of one hook, inside the 30 s the post hook is given
+_deadline: float | None = None
+
+
+@contextlib.contextmanager
+def budget(cap: float | None = None):
+    """Share one deadline among every probe made inside the block (nested blocks keep
+    the outer one), so fallback flags and several binaries cannot add up past it."""
+    global _deadline
+    outer = _deadline
+    if outer is None:
+        _deadline = time.monotonic() + (PROBE_CAP_S if cap is None else cap)
+    try:
+        yield
+    finally:
+        _deadline = outer
+
+
+def _budget_spent() -> bool:
+    return _deadline is not None and time.monotonic() >= _deadline
+
+
+def _group_progress(pgrp: int):
+    """(any member running or on disk, total cpu ticks) of a process group, from /proc;
+    None when /proc is unreadable. A shell wrapper sleeps while its child works."""
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return None
+    running, ticks, found = False, 0, False
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                rest = f.read().rsplit(")", 1)[1].split()
+            if int(rest[2]) != pgrp:
+                continue
+            found = True
+            running = running or rest[0] in "RD"
+            ticks += sum(int(x) for x in rest[11:15])   # own and reaped children
+        except (OSError, ValueError, IndexError):
+            continue
+    return (running, ticks) if found else None
+
+
+def run_patient(cmd: list[str], patience: float, cap: float | None = None, **kw):
+    """Run a probe that may start slowly on a loaded host. `patience` is how long the
+    child may make no progress, not how long it may take: a process group that used CPU
+    since the last look, or has a member runnable or waiting on the disk (a cold start on
+    a loaded host), is slow and keeps running. A group that slept through a whole interval
+    with no CPU use is hung and is killed. The deadline of the enclosing budget(), or
+    `cap` when there is none, bounds the total. Without /proc the wall-clock `patience`
+    applies as before. Raises subprocess.TimeoutExpired like subprocess.run."""
+    deadline = _deadline
+    if deadline is None or cap is not None:
+        own = time.monotonic() + (PROBE_CAP_S if cap is None else cap)
+        deadline = own if deadline is None else min(deadline, own)
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True, **kw)
+    last = _group_progress(proc.pid)
+    while True:
+        try:
+            wait = max(0.0, min(patience, deadline - time.monotonic()))
+            out, err = proc.communicate(timeout=wait)
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            now = _group_progress(proc.pid)
+            moving = bool(now) and (now[0] or last is None or now[1] != last[1])
+            last = now
+            if not moving or time.monotonic() >= deadline:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                # Not communicate(): a grandchild that left the group can hold the pipes open.
+                proc.stdout.close()
+                proc.stderr.close()
+                proc.wait()
+                raise
+
+
 def run_help(path: str, ctx: list[str], timeout: float = 2.0) -> str:
     env = dict(os.environ)
     env.update({"PAGER": "cat", "MANPAGER": "cat", "GIT_PAGER": "cat",
@@ -164,10 +249,10 @@ def run_help(path: str, ctx: list[str], timeout: float = 2.0) -> str:
                 "LC_ALL": "C.UTF-8", "COLUMNS": "200"})
     best = ""
     for flag in ("--help", "-h"):
+        if _budget_spent():
+            break
         try:
-            p = subprocess.run([path, *ctx, flag], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=timeout, env=env,
-                               start_new_session=True)
+            p = run_patient([path, *ctx, flag], timeout, env=env)
         except (subprocess.TimeoutExpired, OSError):
             continue
         out = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace")
@@ -187,11 +272,11 @@ def version_of(path: str, timeout: float = 1.5) -> str:
     # Flags only: a bare `version` word is an arbitrary verb to a script
     # (and a network call for some CLIs).
     for flag in ("--version", "-V"):
+        if _budget_spent():
+            break
         try:
-            p = subprocess.run([path, flag], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=timeout,
-                               start_new_session=True,
-                               env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"})
+            p = run_patient([path, flag], timeout,
+                            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"})
         except (subprocess.TimeoutExpired, OSError):
             continue
         out = (p.stdout or p.stderr).decode("utf-8", "replace").strip()

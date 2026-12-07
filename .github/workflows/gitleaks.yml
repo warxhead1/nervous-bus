@@ -13,16 +13,22 @@ concurrency:
 
 jobs:
   scan:
-    runs-on: ubuntu-latest
+    # A fork's pull request never runs on our own machine. tools/check_self_hosted_guard.py enforces this.
+    if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, nervous-bus]
     steps:
       - uses: actions/checkout@v7
         with:
           # Full history so gitleaks can scan all commits, not just the tip.
           fetch-depth: 0
+          clean: false
 
       - name: Run gitleaks
         uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The action downloads to a fixed file name in the temp directory. Our runners
+          # share the host's, so a second run there fails on the first one's file.
+          TMPDIR: ${{ runner.temp }}
         with:
           config-path: .gitleaks.toml
