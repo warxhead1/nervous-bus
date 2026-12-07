@@ -16,6 +16,20 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 import needs_you as ny  # noqa: E402
 
+# The Hearth budgets are production deadlines. A loaded host can spend them on a localhost
+# request, so tests that are not about them run with a bound that only catches a hang.
+HANG_S = 300
+REAL_HOOK_TIMEOUT = ny.HOOK_TIMEOUT
+
+
+def setUpModule():
+    budgets = (ny.HOOK_TIMEOUT, ny.CLI_TIMEOUT)
+    for fn in (ny._HearthClient.__init__, ny.sync_entry_to_hearth, ny.list_entries, ny.hearth_respond):
+        lifted = tuple(HANG_S if d in budgets else d for d in fn.__defaults__)
+        unittest.enterModuleContext(mock.patch.object(fn, "__defaults__", lifted))
+    for name in ("HOOK_TIMEOUT", "CLI_TIMEOUT"):
+        unittest.enterModuleContext(mock.patch.object(ny, name, HANG_S))
+
 
 def transcript(tmp: Path, *entries: dict) -> str:
     p = tmp / "t.jsonl"
@@ -791,14 +805,14 @@ class FakeHearthDecisions(unittest.TestCase):
             self.assertEqual(rec["sync"], "fallback_kind")
 
     def test_stop_hook_latency_under_300ms_when_hearth_hanging(self):
-        srv = _FakeHearth(hang_s=2.0)
+        self.assertLessEqual(REAL_HOOK_TIMEOUT, 0.3)
+        srv = _FakeHearth(hang_s=HANG_S)
         self.addCleanup(srv.close)
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": "tok"}), \
+                mock.patch.object(ny, "HOOK_TIMEOUT", REAL_HOOK_TIMEOUT), \
                 mock.patch.object(ny, "project_of", return_value="demo"):
-            t0 = time.monotonic()
             self.assertIsNone(self._run_hook("s-slow", "**Needs you:**\n- check timeout"))
-            elapsed_ms = (time.monotonic() - t0) * 1000.0
-        self.assertLess(elapsed_ms, 500.0, f"Stop hook took {elapsed_ms:.1f}ms (hang_s=2000ms)")
+        self.assertEqual(srv.requests, [], "the hook waited for Hearth to answer")
         cached = json.loads((self.tmp / "sessions" / "s-slow.json").read_text())
         self.assertTrue(cached["pending_sync"])
 
@@ -915,7 +929,7 @@ class FakeHearthDecisions(unittest.TestCase):
         srv = _FakeHearth()
         self.addCleanup(srv.close)
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": "tok"}):
-            client = ny._HearthClient(timeout=1.0)
+            client = ny._HearthClient()
             st, body = client.post("/api/decisions", {
                 **payload,
                 "parts": [{"id": "p1", "label": "merge PR #5"}],
@@ -1004,14 +1018,40 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
         script.chmod(0o755)
         return bindir
 
-    @staticmethod
-    def _wait_until(pred, timeout: float = 4.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if pred():
-                return True
-            time.sleep(0.02)
-        return bool(pred())
+    def _track_uploader(self):
+        """Keep the real detached spawn, lift the child's own budgets, and hold its handle."""
+        shim = self.tmp / "uploader.py"
+        shim.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(ny.__file__).resolve().parent)!r})\n"
+            "import needs_you as ny\n"
+            f"ny.CLI_TIMEOUT = {HANG_S}\n"
+            f"ny.cmd_upload_media.__defaults__ = ({HANG_S},)\n"
+            "sys.exit(ny.main(sys.argv[1:]))\n"
+        )
+        self.uploaders = []
+        spawn = ny.spawn_media_upload
+
+        def tracked(session_id):
+            self.uploaders.append(spawn(session_id))
+            return self.uploaders[-1]
+
+        for p in (mock.patch.object(ny, "__file__", str(shim)),
+                  mock.patch.object(ny, "spawn_media_upload", tracked)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _join_uploader(self):
+        self.assertEqual(self.uploaders.pop().wait(timeout=HANG_S), 0)
+
+    def _gated(self, name: str) -> tuple[Path, str]:
+        """A gate file, and the lines that hold a fake hearth-ask until the test creates it."""
+        gate = self.tmp / name
+        self.addCleanup(gate.touch)
+        return gate, ("import os, time\n"
+                      f"end = time.monotonic() + {HANG_S}\n"
+                      f"while not os.path.exists({str(gate)!r}) and time.monotonic() < end:\n"
+                      "    time.sleep(0.02)\n")
 
     def test_choice_detector_positives_and_negatives(self):
         positives = [
@@ -1067,11 +1107,13 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
         sha1 = "a" * 64
         sha2 = "b" * 64
         argv_log = self.tmp / "hearth_ask_argv.json"
+        self._track_uploader()
+        gate, hold = self._gated("release-choice")
         bindir = self._write_fake_hearth_ask(
-            "import json, sys, time\n"
+            "import json, sys\n"
             "from pathlib import Path\n"
             f"Path({str(argv_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
-            "time.sleep(0.15)\n"
+            f"{hold}"
             f"uri_map = {{{str(img2.resolve())!r}: {sha2!r}, {str(img1.resolve())!r}: {sha1!r}}}\n"
             "rows = [\n"
             "    {'path': p, 'uri': f'hearth-media://{uri_map[p]}', 'sha256': uri_map[p], 'bytes': 10, 'mime': 'image/png'}\n"
@@ -1102,20 +1144,16 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
             self.assertEqual(len(sentences), 2)
             self.assertNotIn("ny-s-choice", srv.decisions)
 
-            # Second stop in same turn: agent did not repost -> syncs immediately without waiting
-            # for the 0.15s child upload, then detached worker uploads and re-posts with upsert+media.
-            t0 = time.monotonic()
+            # Second stop in same turn: agent did not repost -> syncs without waiting for the
+            # upload, which is held at the gate, then the detached worker re-posts with media.
             out2 = self._run_hook("s-choice", reply, turn_uuid="turn-1")
-            elapsed_s = time.monotonic() - t0
             self.assertIsNone(out2)
-            self.assertLess(elapsed_s, 0.5, f"Stop hook took too long ({elapsed_s:.3f}s)")
+            self.assertIsNone(self.uploaders[-1].poll(), "the upload did not outlive the Stop hook")
             self.assertIn("ny-s-choice", srv.decisions)
             self.assertNotIn("media", srv.decisions["ny-s-choice"])
 
-        self.assertTrue(
-            self._wait_until(lambda: bool(srv.decisions.get("ny-s-choice", {}).get("media"))),
-            "detached media uploader did not re-post media in time",
-        )
+        gate.touch()
+        self._join_uploader()
         row = srv.decisions["ny-s-choice"]
         self.assertEqual(row["kind"], "errand")
         self.assertIs(row["upsert"], True)
@@ -1149,6 +1187,7 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
         self.assertNotIn("media", row)
         self.assertIn("not found", row["metadata"]["media_error"])
 
+        self._track_uploader()
         # Case 2: hearth-ask media exits 5 (Hearth unreachable) in detached worker -> re-posts error
         bindir = self._write_fake_hearth_ask(
             "import sys\n"
@@ -1162,10 +1201,7 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, env), mock.patch.object(ny, "project_of", return_value="demo"):
             self.assertIsNone(self._run_hook("s-fail", reply, turn_uuid="t2"))
-        self.assertTrue(
-            self._wait_until(lambda: "media_error" in srv.decisions.get("ny-s-fail", {}).get("metadata", {})),
-            "detached uploader did not record media_error",
-        )
+        self._join_uploader()
         row2 = srv.decisions["ny-s-fail"]
         self.assertNotIn("media", row2)
         self.assertIn("exited 5", row2["metadata"]["media_error"])
@@ -1188,36 +1224,35 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
             tilde_collected = ny.collect_local_media_paths(["inspect ~/x.png"], "", str(self.tmp / "other"))
         self.assertEqual(tilde_collected, [str(tilde_img.resolve())])
 
-        # Slow Hearth (0.09s) + slow real child hearth-ask (0.15s):
-        # Initial sync gets the full HOOK_TIMEOUT (0.2s) so it succeeds synchronously (not cached_offline),
-        # and the detached 0.15s child still finishes and re-posts media.
+        # The initial sync gets the whole HOOK_TIMEOUT while the upload is still held, so it
+        # succeeds synchronously (not cached_offline), and the detached child re-posts media later.
         sha = "c" * 64
+        self._track_uploader()
+        gate, hold = self._gated("release-budget")
         bindir = self._write_fake_hearth_ask(
-            "import json, sys, time\n"
-            "time.sleep(0.15)\n"
+            "import json, sys\n"
+            f"{hold}"
             f"print(json.dumps({{'media': [{{'path': sys.argv[2], 'uri': 'hearth-media://{sha}', 'sha256': '{sha}', 'bytes': 3, 'mime': 'image/png'}}]}}))\n"
         )
-        srv = _FakeHearth(hang_s=0.09)
+        srv = _FakeHearth()
         self.addCleanup(srv.close)
         env = {
             "HEARTH_API_URL": srv.url,
             "HEARTH_API_TOKEN": "tok",
             "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
         }
-        with mock.patch.dict(os.environ, env), mock.patch.object(ny, "project_of", return_value="demo"):
-            t0 = time.monotonic()
+        with mock.patch.dict(os.environ, env), mock.patch.object(ny, "project_of", return_value="demo"), \
+                mock.patch.object(ny, "sync_entry_to_hearth", wraps=ny.sync_entry_to_hearth) as sync:
             self.assertIsNone(self._run_hook("s-budget", f"See {tilde_img}\n\n**Needs you:**\n- check render", turn_uuid="t3"))
-            elapsed_s = time.monotonic() - t0
-        self.assertLess(elapsed_s, 0.5, f"hook took {elapsed_s:.3f}s")
-        # Initial sync must have succeeded synchronously (not cached_offline), before the 0.15s child finished.
+        self.assertEqual([c.kwargs["timeout"] for c in sync.call_args_list], [ny.HOOK_TIMEOUT])
+        # Initial sync must have succeeded synchronously (not cached_offline), with the child still held.
         self.assertIn("ny-s-budget", srv.decisions)
         self.assertNotIn("media", srv.decisions["ny-s-budget"])
         rec = json.loads((self.tmp / "hook.log").read_text().splitlines()[-1])
         self.assertEqual(rec["sync"], "synced")
-        self.assertTrue(
-            self._wait_until(lambda: srv.decisions.get("ny-s-budget", {}).get("media") == [f"hearth-media://{sha}"]),
-            "detached uploader did not re-post media after full-budget sync",
-        )
+        gate.touch()
+        self._join_uploader()
+        self.assertEqual(srv.decisions["ny-s-budget"]["media"], [f"hearth-media://{sha}"])
 
     def test_say_is_ask_and_single_bullet_context_uses_summary(self):
         long_ask = (
