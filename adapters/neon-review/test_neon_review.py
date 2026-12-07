@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,24 @@ argv = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as fh:
     fh.write(json.dumps({"tool": "agy", "argv": argv, "cwd": os.getcwd()}) + "\n")
 mode = os.environ.get("FAKE_AGY_MODE", "pass")
+log = open(argv[argv.index("--log-file") + 1], "a")
+def logged(line):
+    log.write(line + "\n"); log.flush()
+if mode == "stall_once":
+    with open(os.environ["FAKE_LOG"]) as fh:
+        mode = "stall" if sum('"tool": "agy"' in line for line in fh) == 1 else "pass"
+if mode in ("stall", "quiet_log"):
+    sys.stdout.write("partial review\n"); sys.stdout.flush()
+    sys.stderr.write("still here\n"); sys.stderr.flush()
+    logged("URL: x:streamGenerateContent" if mode == "stall" else "heartbeat")
+    for _ in range(300):
+        logged("heartbeat"); time.sleep(0.1)
+if mode == "leaves_kid":
+    import subprocess
+    kid = subprocess.Popen(["sleep", "300"])
+    with open(os.environ["FAKE_LOG"] + ".kid", "w") as fh:
+        fh.write(str(kid.pid))
+    mode = "pass"
 if mode == "timeout":
     sys.stdout.write("partial review\n"); sys.stdout.flush()
     time.sleep(30)
@@ -299,10 +318,103 @@ def test_pass_with_high_finding_is_overridden_to_fail(env):
 
 
 def test_timeout_keeps_partial_output_and_exits_1(env):
-    rc, out, _ = review(env, "--timeout", "1", mode="timeout")
-    assert rc == 1
-    assert out["verdict"] == "timeout"
+    # A busy host can need more than a second to start the fake, so the timeout doubles until it has written.
+    for timeout in (1, 2, 4, 8, 16):
+        rc, out, _ = review(env, "--timeout", str(timeout), mode="timeout")
+        assert rc == 1
+        assert out["verdict"] == "timeout"
+        if Path(out["raw_path"]).read_text():
+            break
     assert "partial review" in Path(out["raw_path"]).read_text()
+
+
+def _stalling(env, mode: str):
+    env["env"]["NEON_REVIEW_STALL"] = "2"
+    return review(env, mode=mode)
+
+
+def test_a_stalled_run_is_retried_once_then_reported_as_stalled(env):
+    rc, out, p = _stalling(env, "stall")
+    assert (rc, out["verdict"]) == (1, "stalled")
+    assert len(calls(env, "agy")) == 2
+    assert Path(out["agy_log"]).name == "agy-2.log"
+    assert out["agy_log"] in p.stderr and out["agy_stderr"] in p.stderr
+    work = Path(out["work_dir"])
+    assert (work / "agy-1.stdout").read_text() == "partial review\n"
+    assert (work / "agy-1.stderr").read_text() == "still here\n"
+
+
+def test_a_stalled_run_that_passes_on_retry_is_a_pass(env):
+    rc, out, p = _stalling(env, "stall_once")
+    assert (rc, out["verdict"]) == (0, "PASS")
+    assert "no progress for 2s" in p.stderr
+
+
+def watched(monkeypatch, tmp_path, writes: str | None, *, stall: int = 600, ends: int = 3000, timeout: int = 2400):
+    """Run _watch on a stopped clock. Every 300 s the pretend agy appends to one file."""
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    files = nr.agy_files(tmp_path, 1)
+    clock = [0.0]
+
+    class Agy:
+        def wait(self, timeout):
+            before, clock[0] = clock[0], clock[0] + timeout
+            if clock[0] >= ends:
+                return 0
+            if writes and clock[0] // 300 > before // 300:
+                name, text = writes.split(":", 1)
+                with open(files[name], "a") as fh:
+                    fh.write(text + "\n")
+            raise subprocess.TimeoutExpired("agy", timeout)
+
+    files["agy_log"].write_text("URL: x:streamGenerateContent\n")
+    monkeypatch.setattr(nr, "STALL_S", stall)
+    monkeypatch.setattr(nr, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    return nr._watch(Agy(), files, timeout), clock[0], files
+
+
+@pytest.mark.parametrize("writes", [
+    "agy_log:URL: x:streamGenerateContent", "agy_log:[trusted-cli-escape] x", "agy_stdout:more", "agy_stderr:more",
+])
+def test_a_run_that_keeps_moving_is_not_stalled(monkeypatch, tmp_path, writes):
+    cut, at, _ = watched(monkeypatch, tmp_path, writes, ends=2000)
+    assert cut == "" and at >= 2000
+
+
+def test_heartbeat_lines_are_not_progress(monkeypatch, tmp_path):
+    cut, at, _ = watched(monkeypatch, tmp_path, "agy_log:URL: x:loadCodeAssist")
+    assert cut == "stalled" and 600 <= at <= 620
+
+
+def test_stall_detection_can_be_turned_off(monkeypatch, tmp_path):
+    assert watched(monkeypatch, tmp_path, None, stall=0)[:2] == ("timeout", 2400)
+
+
+def test_a_log_without_a_model_call_is_left_to_the_timeout(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    monkeypatch.setattr(nr, "MODEL_CALL_MARK", "a-line-this-agy-never-writes")
+    assert watched(monkeypatch, tmp_path, None)[0] == "timeout"
+
+
+def test_output_is_on_disk_while_agy_is_still_running(env):
+    e = {**env["env"], "FAKE_AGY_MODE": "timeout"}
+    p = subprocess.Popen([str(CLI), "--repo", str(env["repo"]), "--base", "main", "--timeout", "60"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=e)
+    try:
+        scratch = Path(env["env"]["NEON_REVIEW_SCRATCH"])
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if any("partial review" in f.read_text() for f in scratch.glob("*/agy-1.stdout")):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("agy output was not on disk during the run")
+        assert p.poll() is None
+    finally:
+        p.send_signal(15)
+        p.wait(timeout=20)
 
 
 def _gone(pid: int, wait_s: float = 3.0) -> bool:
@@ -367,6 +479,43 @@ def test_timeout_escalates_to_sigkill_when_sigterm_is_ignored(env):
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} that ignores SIGTERM survived")
+
+
+def test_a_process_agy_leaves_behind_after_it_exits_is_ended(env):
+    rc, out, _ = review(env, mode="leaves_kid")
+    assert (rc, out["verdict"]) == (0, "PASS")
+    kid = _kid(env)
+    if not _gone(kid):
+        _reap(kid)
+        pytest.fail(f"grandchild {kid} outlived a review that passed")
+
+
+def test_each_progress_check_reads_only_what_the_log_gained(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    monkeypatch.setattr(nr, "LOG_CHUNK", 64)
+    files = nr.agy_files(tmp_path, 1)
+    progress = nr._Progress(files)
+    assert progress() == (0, 0, 0, 0)
+    log = files["agy_log"]
+    log.write_bytes(b"URL: x:streamGenerateContent\n" * 9 + b"[trusted-cli-escape] x\nURL: x:streamGene")
+    assert progress()[:2] == (9, 1)
+    with open(log, "ab") as fh:
+        fh.write(b"rateContent\n")
+    assert progress()[:2] == (10, 1)
+    # Marks written over bytes already read stay uncounted.
+    with open(log, "r+b") as fh:
+        fh.write(b"[trusted-cli-escape]\n")
+    assert progress()[:2] == (10, 1)
+
+
+def test_a_log_line_longer_than_a_chunk_does_not_stall_the_reader(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    monkeypatch.setattr(nr, "LOG_CHUNK", 64)
+    files = nr.agy_files(tmp_path, 1)
+    files["agy_log"].write_bytes(b"x" * 500 + b"\nURL: x:streamGenerateContent\n")
+    assert nr._Progress(files)()[0] == 1
 
 
 def test_sigterm_to_neon_review_ends_its_child_group(env):
