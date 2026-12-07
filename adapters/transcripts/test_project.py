@@ -258,8 +258,9 @@ FAILURES = [subprocess.TimeoutExpired(cmd="git", timeout=1), OSError("probe fail
 @pytest.mark.parametrize("voter", ["wa", "wb"])
 def test_a_voter_that_could_not_be_probed_never_lets_one_name_win(home, monkeypatch, failure, voter):
     lane = _lane_with_two_repos(home)
-    _fail_probe_for(monkeypatch, lane / voter, failure)
+    state = _fail_probe_for(monkeypatch, lane / voter, failure)
     assert project.project_of(str(lane / "agent-deadbeef0123")) == "mixed"
+    assert state["hits"] == 1
 
 
 @needs_git
@@ -273,7 +274,7 @@ def test_a_transient_failure_is_not_remembered_across_calls(home, monkeypatch):
     calls = {"n": 0}
 
     def flaky(cmd, *args, **kw):
-        if cmd[2] == str(lane / "wa") and calls["n"] < 2:   # the strict and the degraded pass
+        if cmd[2] == str(lane / "wa") and calls["n"] == 0:
             calls["n"] += 1
             raise subprocess.TimeoutExpired(cmd="git", timeout=1)
         return real_run(cmd, *args, **kw)
@@ -291,8 +292,51 @@ def test_a_failed_probe_of_the_container_itself_does_not_scan_its_children(home,
     lane = home / "data2/worktrees/solo"
     lane.mkdir()
     _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
-    _fail_probe_for(monkeypatch, lane, subprocess.TimeoutExpired(cmd="git", timeout=1))
+    state = _fail_probe_for(monkeypatch, lane, subprocess.TimeoutExpired(cmd="git", timeout=1))
     assert project.project_of(str(lane / "agent-deadbeef0123")) == "solo"
+    assert state["hits"] == 1
+
+
+@needs_git
+def test_an_exhausted_probe_budget_is_not_remembered(home, monkeypatch):
+    a = _repo(home / "projects/repo-a")
+    lane = home / "data2/worktrees/solo"
+    lane.mkdir()
+    _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
+    cwd = str(lane / "agent-deadbeef0123")
+    project.cache_clear()
+    monkeypatch.setattr(project, "_PROBE_BUDGET_S", -1.0)
+    assert project.project_of(cwd) == "solo"
+    monkeypatch.setattr(project, "_PROBE_BUDGET_S", 3.0)
+    assert project.project_of(cwd) == "repo-a"
+
+
+@needs_git
+def test_a_failing_path_is_probed_once_per_call_even_with_a_transcript(home, monkeypatch):
+    a = _repo(home / "projects/repo-a")
+    lane = home / "data2/worktrees/solo"
+    lane.mkdir()
+    _git("worktree", "add", "-q", "-b", "x", str(lane / "wa"), cwd=a)
+    monkeypatch.setattr(project, "project_of_transcript", lambda t: "other")
+    state = _fail_probe_for(monkeypatch, lane / "wa", subprocess.TimeoutExpired(cmd="git", timeout=1))
+    assert project.project_of(str(lane / "agent-deadbeef0123"), transcript="t") == "solo"
+    assert state["hits"] == 1
+    state["hits"] = 0
+    project.cache_clear()
+    project.repo_of(str(lane / "agent-deadbeef0123"))
+    assert state["hits"] == 1
+
+
+@needs_git
+def test_a_repo_outside_every_root_recovers_after_one_failed_probe(home, monkeypatch):
+    repo = _repo(home / "elsewhere" / "myrepo")
+    (repo / "sub").mkdir()
+    real_run = subprocess.run
+    state = _fail_probe_for(monkeypatch, repo / "sub", subprocess.TimeoutExpired(cmd="git", timeout=1))
+    first = project.project_of(str(repo / "sub"))
+    assert state["hits"] == 1 and first != "myrepo"
+    monkeypatch.setattr(project.subprocess, "run", real_run)
+    assert project.project_of(str(repo / "sub")) == "myrepo"
 
 
 def _completed(rc, stderr="", stdout=""):
