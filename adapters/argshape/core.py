@@ -553,6 +553,7 @@ def attribute(rej, segs, db, cwd):
     return None
 
 
+@helpspec.budget()
 def on_failure(db, cfg: dict, ev: dict) -> list[str]:
     """Learn from a failed Bash call; return advisory notes for the agent."""
     command = (ev.get("tool_input") or {}).get("command", "")
@@ -794,6 +795,7 @@ def _catalog_learn(db, seg, conn, rels, cwd, command) -> list[str]:
     return [c for cols in by_rel.values() for c in cols]
 
 
+@helpspec.budget()
 def on_success(db, cfg: dict, ev: dict) -> list[str]:
     command = (ev.get("tool_input") or {}).get("command", "")
     resp = ev.get("tool_response") or {}

@@ -13,12 +13,14 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import errclass  # noqa: E402
 import helpspec  # noqa: E402
+import core      # noqa: E402
 import segment   # noqa: E402
 import sqlshape  # noqa: E402
 
@@ -323,17 +325,60 @@ class PatientProbeTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0)
         self.assertIn(b"usage: probe", p.stdout)
 
-    def test_a_sleeping_probe_is_killed_after_one_quiet_interval(self):
-        path = self.script("import time\ntime.sleep(60)\n")
+    def sh(self, body):
+        path = self.script("")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        return path
+
+    def spawns(self):
+        """Count the probes actually started."""
+        real = subprocess.Popen
+        return mock.patch.object(helpspec.subprocess, "Popen", side_effect=lambda *a, **kw: real(*a, **kw))
+
+    def elapsed_until_killed(self, *args, **kw):
         t0 = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            helpspec.run_patient([path], 0.2)
-        self.assertLess(time.monotonic() - t0, 30)
+            helpspec.run_patient(*args, **kw)
+        return time.monotonic() - t0
+
+    def test_a_sleeping_probe_is_killed_after_one_quiet_interval(self):
+        path = self.sh("exec sleep 600\n")
+        self.assertLess(self.elapsed_until_killed([path], 0.2, cap=120), 60)
 
     def test_a_busy_hang_is_killed_at_the_cap(self):
         path = self.script("while True: pass\n")
-        with self.assertRaises(subprocess.TimeoutExpired):
-            helpspec.run_patient([path], 0.1, cap=0.5)
+        took = self.elapsed_until_killed([path], 0.1, cap=2.0)
+        self.assertGreaterEqual(took, 1.9)
+        self.assertLess(took, 20)
+
+    def test_a_cap_shorter_than_patience_is_not_overshot(self):
+        path = self.sh("exec sleep 600\n")
+        self.assertLess(self.elapsed_until_killed([path], 120, cap=0.5), 60)
+
+    def test_a_wrapper_waiting_on_a_busy_child_is_not_hung(self):
+        path = self.sh(f"{sys.executable} -c 'import time\nwhile time.process_time() < 0.8: pass\n"
+                       "print(\"usage: wrapped\")'\ntrue\n")
+        self.assertIn(b"usage: wrapped", helpspec.run_patient([path], 0.1).stdout)
+
+    def test_fallback_flags_share_one_budget(self):
+        path = self.script("while True: pass\n")
+        for probe in (lambda: helpspec.run_help(path, [], timeout=0.1),
+                      lambda: helpspec.version_of(path, timeout=0.1)):
+            with mock.patch.object(helpspec, "PROBE_CAP_S", 1.0), self.spawns() as popen:
+                with helpspec.budget():
+                    probe()
+                    probe()
+            self.assertEqual(popen.call_count, 1)
+
+    def test_the_failure_and_success_hooks_run_inside_a_budget(self):
+        seen = []
+        with mock.patch.object(core, "harness_failure", side_effect=lambda t: seen.append(helpspec._deadline) or True), \
+                mock.patch.object(core.store, "upsert_count"):
+            core.on_failure(mock.Mock(), {}, {"tool_input": {"command": "x"}, "error": "e"})
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(helpspec._deadline)
 
     def test_run_help_reads_help_from_a_slow_starting_binary(self):
         path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
