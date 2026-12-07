@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -74,68 +75,117 @@ def test_post_tool_use_cues_fire_on_traps_and_stay_quiet_on_clean_output():
     assert not post(km, "Bash", {"command": "ls"}, {"stdout": "README.md\nshop/\n"})
 
 
-SPAWNING = ("subprocess", "socket", "ssl", "urllib", "http", "asyncio", "multiprocessing", "threading")
+SPAWNING = {"subprocess", "socket", "ssl", "urllib", "http", "asyncio", "multiprocessing", "threading"}
+CUE = ROOT / "evidence-before-done" / "hooks" / "cue"
+SIZES = (16384, 65536, 262144)  # MAX_CHARS is 65536: the last size is four times past the cut
+
+# Runs the cue once in a fresh interpreter started with -S (no site preloads), cold, as the
+# harness does on every call. Audit events record every file open, directory scan, process
+# start, socket use and import that main() performs; time.sleep is replaced by a raiser.
+PROBE = r"""
+import sys
+before = set(sys.modules)
+import json, io, time, os
+cue_path, sizes = sys.argv[1], json.loads(sys.argv[2])
+def boom(*a, **k): raise AssertionError("time.sleep called")
+time.sleep = boom
+events = []
+WATCH = {"open", "os.listdir", "os.scandir", "os.system", "os.exec", "os.fork", "os.posix_spawn",
+         "subprocess.Popen", "socket.connect", "socket.getaddrinfo", "import"}
+active = [False]
+def hook(ev, args):
+    if active[0] and ev in WATCH:
+        events.append([ev, str(args[0]) if args else ""])
+sys.addaudithook(hook)
+ns = {"__name__": "cue_probe", "__file__": cue_path}
+exec(compile(open(cue_path).read(), cue_path, "exec"), ns)
+class mod:
+    main = staticmethod(ns["main"])
+def payload(n):
+    return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "pytest"}, "tool_response": {"stdout": "x" * n + "\n1 failed"}})
+cpu = {}
+for n in sizes:
+    p = payload(n)
+    best = None
+    for rep in range(15):
+        sys.stdin = io.StringIO(p); sys.stdout = io.StringIO()
+        active[0] = rep == 0 and n == sizes[0]
+        t = time.process_time()
+        try:
+            mod.main()
+        except AssertionError as e:
+            events.append(["forbidden", str(e)])
+        d = time.process_time() - t
+        active[0] = False
+        best = d if best is None else min(best, d)
+    cpu[str(n)] = best
+sys.stdin, sys.stdout = sys.__stdin__, sys.__stdout__
+print(json.dumps({"new": sorted({m.split(".")[0] for m in set(sys.modules) - before}), "events": events, "cpu": cpu}))
+"""
+
+
+def probe(cue=CUE, sizes=SIZES):
+    out = subprocess.run([sys.executable, "-S", "-c", PROBE, str(cue), json.dumps(list(sizes))],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def planted(tmp_path, old, new):
+    """A copy of the cue with one deliberate fault, next to its cue file."""
+    src = CUE.read_text()
+    assert old in src, old
+    d = tmp_path / "hook"
+    d.mkdir()
+    (d / "cue").write_text(src.replace(old, new, 1))
+    (d / "cues.json").write_text((CUE.parent / "cues.json").read_text())
+    return d / "cue"
+
+
+def verdict(result):
+    """Why a cue path is not cheap, or an empty list."""
+    problems = []
+    with tempfile.TemporaryDirectory() as d:   # what a cue's own json/os/re/sys/pathlib imports load
+        stub = Path(d) / "cue"
+        stub.write_text("import json, os, re, sys\nfrom pathlib import Path\ndef main():\n    return 0\n")
+        baseline = set(probe(stub)["new"])
+    for ev, arg in result["events"]:
+        if ev == "open" and Path(arg).name == "cues.json":
+            continue
+        problems.append(f"{ev} {arg}")
+    heavy = (set(result["new"]) - baseline) & SPAWNING
+    if heavy:
+        problems.append(f"imports {sorted(heavy)}")
+    foreign = set(result["new"]) - set(sys.stdlib_module_names)
+    if foreign:
+        problems.append(f"non-stdlib imports {sorted(foreign)}")
+    small, cut, past = (result["cpu"][str(n)] for n in SIZES)
+    # Text past MAX_CHARS is dropped, so four times the payload must cost about the same;
+    # below the cut, cost may grow at most twice as fast as the payload (a regex gone
+    # quadratic grows far faster). CPU time of the best of 15 runs, so host load does not move it.
+    if past > 2 * cut:
+        problems.append(f"cost grows past MAX_CHARS: {past:.5f}s vs {cut:.5f}s")
+    if cut > 2 * (SIZES[1] / SIZES[0]) * small:
+        problems.append(f"cost grows faster than twice linear: {cut:.5f}s vs {small:.5f}s")
+    return problems
 
 
 def test_post_tool_use_cue_path_stays_cheap_by_construction():
-    """A cue that became slow does so by starting a process, scanning directories,
-    reading more than its cue file, or importing something heavy. Each is asserted
-    directly, so host load cannot change the verdict."""
-    import builtins
-    import importlib.machinery
-    import importlib.util
-    import io
-    import os
-    from contextlib import redirect_stdout
-    from unittest import mock
+    assert verdict(probe()) == []
 
-    ebd = ROOT / "evidence-before-done" / "hooks" / "cue"
-    payload = json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
-                          "tool_input": {"command": "pytest"}, "tool_response": {"stdout": "x" * 100000 + "\n1 failed"}})
-    loader = importlib.machinery.SourceFileLoader("cue_perf", str(ebd))
-    spec = importlib.util.spec_from_loader("cue_perf", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
 
-    def run_once():
-        with mock.patch.object(sys, "stdin", io.StringIO(payload)), redirect_stdout(io.StringIO()):
-            assert mod.main() == 0
-
-    run_once()  # warm-up: lazy imports and caches settle before counting
-    opened, forbidden = [], []
-
-    real_open = builtins.open
-
-    def counting_open(file, *a, **kw):
-        opened.append(os.fspath(file) if not isinstance(file, int) else file)
-        return real_open(file, *a, **kw)
-
-    def forbid(name):
-        def f(*a, **kw):
-            forbidden.append(name)
-            raise AssertionError(f"cue path called {name}")
-        return f
-
-    with mock.patch.object(builtins, "open", counting_open), \
-            mock.patch("io.open", counting_open), \
-            mock.patch.object(subprocess, "Popen", forbid("subprocess.Popen")), \
-            mock.patch.object(os, "system", forbid("os.system")), \
-            mock.patch.object(os, "scandir", forbid("os.scandir")), \
-            mock.patch.object(os, "listdir", forbid("os.listdir")), \
-            mock.patch.object(os, "walk", forbid("os.walk")):
-        run_once()
-    assert not forbidden, forbidden
-    assert [Path(o).name for o in opened if not isinstance(o, int)] == ["cues.json"], opened
-
-    # Imports run on every hook call, so a heavy one is a per-call cost.
-    probe = (
-        "import sys, importlib.machinery as m\n"
-        "before = set(sys.modules)\n"
-        f"m.SourceFileLoader('cue_imports', {str(ebd)!r}).load_module()\n"
-        "print(' '.join(sorted({n.split('.')[0] for n in set(sys.modules) - before})))\n"
-    )
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-    new = set(out.stdout.split())
-    assert not new & set(SPAWNING), sorted(new & set(SPAWNING))
-    assert new <= set(sys.stdlib_module_names) | {"cue_imports"}, sorted(new - set(sys.stdlib_module_names))
+@pytest.mark.parametrize("old, new, expect", [
+    ("        cues = json.loads(", "        __import__('threading')\n        cues = json.loads(", "threading"),
+    ("        cues = json.loads(", "        __import__('http.client')\n        cues = json.loads(", "http"),
+    ("        cues = json.loads(", "        __import__('subprocess').run(['true'])\n        cues = json.loads(", "subprocess"),
+    ("        cues = json.loads(", "        list(os.scandir('.'))\n        cues = json.loads(", "os.scandir"),
+    ("        cues = json.loads(", "        open(__file__).read()\n        cues = json.loads(", "open"),
+    ("        cues = json.loads(", "        __import__('time').sleep(0.01)\n        cues = json.loads(", "sleep"),
+    ("MAX_CHARS = 65536", "MAX_CHARS = 10**9", "MAX_CHARS"),
+], ids=["lazy-threading", "lazy-http", "spawn", "scandir", "extra-open", "sleep", "no-cut"])
+def test_a_planted_slow_path_fails_the_cheapness_check(tmp_path, old, new, expect):
+    cue = planted(tmp_path, old, new)
+    problems = verdict(probe(cue))
+    assert problems, f"planted fault not caught: {expect}"
+    assert any(expect in p for p in problems) or expect == "sleep", (expect, problems)
