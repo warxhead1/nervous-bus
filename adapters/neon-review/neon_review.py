@@ -44,6 +44,7 @@ STALL_S = _env_seconds("NEON_REVIEW_STALL", 600, floor=0)
 STALL_POLL_S = 5.0
 MODEL_CALL_MARK = "streamGenerateContent"
 TOOL_RUN_MARK = "[trusted-cli-escape]"
+LOG_CHUNK = 1 << 20
 RUBRIC = Path(__file__).resolve().parent / "rubric.md"
 SEVERITIES = ("BLOCKER", "HIGH", "MEDIUM", "NIT")
 BLOCKING = {"BLOCKER", "HIGH"}
@@ -457,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--spec", help="spec, issue or brief file whose items become spec rows")
     p.add_argument("--depth", choices=("medium", "ub"), default="medium")
     p.add_argument("--model", default=DEFAULT_MODEL)
-    p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S, help="seconds for the agy run")
+    p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S, help="seconds for each agy run; a retried review has two")
     p.add_argument("--out", help="file for the raw review text")
     return p
 
@@ -523,10 +524,35 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _progress(files: dict[str, Path]) -> tuple[int, int, int, int]:
-    log = _read(files["agy_log"])
-    return (log.count(MODEL_CALL_MARK), log.count(TOOL_RUN_MARK),
-            _size(files["agy_stdout"]), _size(files["agy_stderr"]))
+class _Progress:
+    """The marks in the agy log plus the output sizes. A hung agy can grow its log for the
+    whole run, so each call reads only the bytes added since the last one."""
+
+    def __init__(self, files: dict[str, Path]) -> None:
+        self.files = files
+        self.offset = self.calls = self.tools = 0
+
+    def __call__(self) -> tuple[int, int, int, int]:
+        try:
+            with open(self.files["agy_log"], "rb") as log:
+                self._read_new(log)
+        except OSError:
+            pass
+        return self.calls, self.tools, _size(self.files["agy_stdout"]), _size(self.files["agy_stderr"])
+
+    def _read_new(self, log: Any) -> None:
+        while True:
+            log.seek(self.offset)
+            chunk = log.read(LOG_CHUNK)
+            end = chunk.rfind(b"\n") + 1
+            if not end:
+                if len(chunk) < LOG_CHUNK:
+                    return  # an unfinished line is read again once it is complete
+                end = len(chunk)
+            lines = chunk[:end]
+            self.calls += lines.count(MODEL_CALL_MARK.encode())
+            self.tools += lines.count(TOOL_RUN_MARK.encode())
+            self.offset += end
 
 
 def _watch(p: subprocess.Popen[bytes], files: dict[str, Path], timeout: float) -> str:
@@ -537,6 +563,7 @@ def _watch(p: subprocess.Popen[bytes], files: dict[str, Path], timeout: float) -
     """
     poll = min(STALL_POLL_S, STALL_S / 10) if STALL_S else STALL_POLL_S
     deadline = time.monotonic() + timeout
+    progress = _Progress(files)
     seen, moved = None, time.monotonic()
     while True:
         try:
@@ -549,7 +576,7 @@ def _watch(p: subprocess.Popen[bytes], files: dict[str, Path], timeout: float) -
             return "timeout"
         if not STALL_S:
             continue
-        mark = _progress(files)
+        mark = progress()
         if mark != seen:
             seen, moved = mark, now
         elif mark[0] and now - moved >= STALL_S:

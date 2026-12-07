@@ -34,6 +34,12 @@ if mode in ("stall", "quiet_log"):
     logged("URL: x:streamGenerateContent" if mode == "stall" else "heartbeat")
     for _ in range(300):
         logged("heartbeat"); time.sleep(0.1)
+if mode == "leaves_kid":
+    import subprocess
+    kid = subprocess.Popen(["sleep", "300"])
+    with open(os.environ["FAKE_LOG"] + ".kid", "w") as fh:
+        fh.write(str(kid.pid))
+    mode = "pass"
 if mode == "timeout":
     sys.stdout.write("partial review\n"); sys.stdout.flush()
     time.sleep(30)
@@ -473,6 +479,43 @@ def test_timeout_escalates_to_sigkill_when_sigterm_is_ignored(env):
     if not _gone(kid):
         _reap(kid)
         pytest.fail(f"grandchild {kid} that ignores SIGTERM survived")
+
+
+def test_a_process_agy_leaves_behind_after_it_exits_is_ended(env):
+    rc, out, _ = review(env, mode="leaves_kid")
+    assert (rc, out["verdict"]) == (0, "PASS")
+    kid = _kid(env)
+    if not _gone(kid):
+        _reap(kid)
+        pytest.fail(f"grandchild {kid} outlived a review that passed")
+
+
+def test_each_progress_check_reads_only_what_the_log_gained(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    monkeypatch.setattr(nr, "LOG_CHUNK", 64)
+    files = nr.agy_files(tmp_path, 1)
+    progress = nr._Progress(files)
+    assert progress() == (0, 0, 0, 0)
+    log = files["agy_log"]
+    log.write_bytes(b"URL: x:streamGenerateContent\n" * 9 + b"[trusted-cli-escape] x\nURL: x:streamGene")
+    assert progress()[:2] == (9, 1)
+    with open(log, "ab") as fh:
+        fh.write(b"rateContent\n")
+    assert progress()[:2] == (10, 1)
+    # Marks written over bytes already read stay uncounted.
+    with open(log, "r+b") as fh:
+        fh.write(b"[trusted-cli-escape]\n")
+    assert progress()[:2] == (10, 1)
+
+
+def test_a_log_line_longer_than_a_chunk_does_not_stall_the_reader(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ADAPTER_DIR))
+    import neon_review as nr
+    monkeypatch.setattr(nr, "LOG_CHUNK", 64)
+    files = nr.agy_files(tmp_path, 1)
+    files["agy_log"].write_bytes(b"x" * 500 + b"\nURL: x:streamGenerateContent\n")
+    assert nr._Progress(files)()[0] == 1
 
 
 def test_sigterm_to_neon_review_ends_its_child_group(env):
