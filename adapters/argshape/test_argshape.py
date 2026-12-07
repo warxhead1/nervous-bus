@@ -304,6 +304,43 @@ Commands:
         self.assertFalse(helpspec.safe_to_run("/bin/rm", "rm", True))
 
 
+class PatientProbeTests(unittest.TestCase):
+    """A probe is bounded by lack of progress, so host load cannot decide its verdict."""
+
+    def script(self, body):
+        d = tempfile.mkdtemp(prefix="argshape-probe-")
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "probe")
+        with open(path, "w") as f:
+            f.write("#!" + sys.executable + "\n" + body)
+        os.chmod(path, 0o755)
+        return path
+
+    def test_a_slow_but_working_probe_is_waited_for(self):
+        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+                           "print('usage: probe [-e PATTERN] [-n]')\n")
+        p = helpspec.run_patient([path], 0.1)      # patience far below the CPU it needs
+        self.assertEqual(p.returncode, 0)
+        self.assertIn(b"usage: probe", p.stdout)
+
+    def test_a_sleeping_probe_is_killed_after_one_quiet_interval(self):
+        path = self.script("import time\ntime.sleep(60)\n")
+        t0 = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            helpspec.run_patient([path], 0.2)
+        self.assertLess(time.monotonic() - t0, 30)
+
+    def test_a_busy_hang_is_killed_at_the_cap(self):
+        path = self.script("while True: pass\n")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            helpspec.run_patient([path], 0.1, cap=0.5)
+
+    def test_run_help_reads_help_from_a_slow_starting_binary(self):
+        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+                           "print('usage: probe\\n  -e PATTERN  pattern\\n  -n  numbers')\n")
+        self.assertIn("-e PATTERN", helpspec.run_help(path, [], timeout=0.1))
+
+
 class ShapeTests(unittest.TestCase):
     def test_mac_variants(self):
         self.assertEqual(sqlshape.shape_of("aa:bb:cc:dd:ee:ff"), ("mac", "colon/lower"))

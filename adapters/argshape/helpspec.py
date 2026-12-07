@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import time
 from dataclasses import dataclass, field
 
 NEVER_RUN = {
@@ -157,6 +159,48 @@ def safe_to_run(path: str, name: str, proven_parser: bool) -> bool:
     return proven_parser or bool(SCRIPT_PARSER_HINT.search(body))
 
 
+PROBE_CAP_S = 25.0   # absolute backstop, inside the 30 s the post hook is given
+
+
+def _proc_state(pid: int):
+    """(state letter, cpu ticks) of a process from /proc, or None when unreadable."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            rest = f.read().rsplit(")", 1)[1].split()
+        return rest[0], int(rest[11]) + int(rest[12])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def run_patient(cmd: list[str], patience: float, cap: float | None = None, **kw):
+    """Run a probe that may start slowly on a loaded host. `patience` is how long the
+    child may make no progress, not how long it may take: a child that used CPU since the
+    last look, or is runnable or waiting on the disk (a cold start on a loaded host), is
+    slow and keeps running. A child that slept through a whole interval with no CPU use
+    is hung and is killed, and `cap` bounds the total. Without /proc the wall-clock `patience` applies as before.
+    Raises subprocess.TimeoutExpired like subprocess.run."""
+    cap = PROBE_CAP_S if cap is None else cap
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True, **kw)
+    start = time.monotonic()
+    last = _proc_state(proc.pid)
+    while True:
+        try:
+            out, err = proc.communicate(timeout=patience)
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            now = _proc_state(proc.pid)
+            moving = bool(now) and (now[1] != (last[1] if last else None) or now[0] in "RD")
+            last = now
+            if not moving or time.monotonic() - start > cap:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                proc.communicate()
+                raise
+
+
 def run_help(path: str, ctx: list[str], timeout: float = 2.0) -> str:
     env = dict(os.environ)
     env.update({"PAGER": "cat", "MANPAGER": "cat", "GIT_PAGER": "cat",
@@ -165,9 +209,7 @@ def run_help(path: str, ctx: list[str], timeout: float = 2.0) -> str:
     best = ""
     for flag in ("--help", "-h"):
         try:
-            p = subprocess.run([path, *ctx, flag], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=timeout, env=env,
-                               start_new_session=True)
+            p = run_patient([path, *ctx, flag], timeout, env=env)
         except (subprocess.TimeoutExpired, OSError):
             continue
         out = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace")
@@ -188,10 +230,8 @@ def version_of(path: str, timeout: float = 1.5) -> str:
     # (and a network call for some CLIs).
     for flag in ("--version", "-V"):
         try:
-            p = subprocess.run([path, flag], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=timeout,
-                               start_new_session=True,
-                               env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"})
+            p = run_patient([path, flag], timeout,
+                            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"})
         except (subprocess.TimeoutExpired, OSError):
             continue
         out = (p.stdout or p.stderr).decode("utf-8", "replace").strip()
