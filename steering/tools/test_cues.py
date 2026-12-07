@@ -81,6 +81,18 @@ def test_post_tool_use_cues_fire_on_traps_and_stay_quiet_on_clean_output():
 
 SPAWNING = ("subprocess", "socket", "ssl", "urllib.request", "http", "asyncio", "multiprocessing", "threading")
 CUE = ROOT / "evidence-before-done" / "hooks" / "cue"
+
+
+def post_tools(plugin):
+    """The tools a plugin has PostToolUse cues for."""
+    cues = json.loads((plugin / "hooks" / "cues.json").read_text())
+    return sorted({t for c in cues if c.get("event") == "PostToolUse" for t in c.get("tools") or ["Bash"]})
+
+
+CASES = [(p, tool) for p in PLUGINS for tool in post_tools(p)]
+# One line that every plugin's PostToolUse cues answer to.
+TRIGGER = "\n1 failed\nsleep 30  # noqa\n"
+STUB_CUES = json.dumps([{"event": "PostToolUse", "pattern": "1 failed", "say": "x"}])
 SIZES = (16384, 65536, 262144)  # MAX_CHARS is 65536: the last size is four times past the cut
 OPCODES_OVER_STUB = 3   # Python-level work of one cold call, against a stub cue doing the same job
 REGEX_CUTS = 4          # characters handed to re in one call, in multiples of the cut
@@ -91,9 +103,9 @@ CPU_CEILING = 6         # one cold process against the stub's, for work inside C
 # counted, not timed: executed opcodes, and the length of every string handed to re.
 PROBE = r"""
 import sys
+import builtins, json, io, time, os, re
 before = set(sys.modules)
-import json, io, time, os, re
-cue_path, sizes = sys.argv[1], json.loads(sys.argv[2])
+cue_path, payloads = sys.argv[1], json.load(sys.stdin)
 CUES = os.path.join(os.path.dirname(cue_path), "cues.json")
 STDLIB = (os.path.dirname(os.__file__), os.path.join(sys.base_prefix, "lib", "python%d%d.zip" % sys.version_info[:2]))
 KINDS = {"open": "open", "os.listdir": "scan", "os.scandir": "scan", "os.system": "spawn", "os.exec": "spawn",
@@ -124,10 +136,15 @@ def hook(ev, args):
             events.add((KINDS[ev], ev + " " + arg))
 
 
-def payload(n):
-    text = "x" * (min(n, 65536) - 100) + "\n1 failed\n" + "x" * max(0, n - 65536)
-    return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
-                       "tool_input": {"command": "pytest"}, "tool_response": {"stdout": text}})
+def importing(name, *args, **kw):    # the cue's own imports, loaded already or not
+    if watching[0]:
+        imports.add(name)
+    return __import__(name, *args, **kw)
+
+
+def namespace(name):
+    return {"__name__": name, "__file__": cue_path,
+            "__builtins__": {**vars(builtins), "__import__": importing}}
 
 
 with open(cue_path) as f:
@@ -171,11 +188,13 @@ counting.compile = lambda *a, **k: Pattern(re.compile(*a, **k))
 
 
 def cold_call(p):
-    # what the harness does for one event: load the module afresh, then run main()
+    # what the harness does for one event: run the file afresh as a script
     sys.stdin, sys.stdout = io.StringIO(p), io.StringIO()
-    ns = {"__name__": "cue_probe", "__file__": cue_path}
-    exec(code, ns)
-    rc = ns["main"]()
+    rc = "no exit"
+    try:
+        exec(code, namespace("__main__"))
+    except SystemExit as e:
+        rc = e.code
     out = sys.stdout.getvalue()
     sys.stdin, sys.stdout = sys.__stdin__, sys.__stdout__
     return rc, out
@@ -183,13 +202,12 @@ def cold_call(p):
 
 # One audited load first, so that later counts do not include first-time imports.
 watching[0] = True
-exec(code, {"__name__": "cue_probe", "__file__": cue_path})
+exec(code, namespace("cue_probe"))
 watching[0] = False
 if cues_opens[0]:
     events.add(("open", "cues.json opened while loading"))
 sizes_seen = {}
-for n in sizes:
-    p = payload(n)
+for n, p in payloads.items():
     re.purge()
     opcodes[0] = scanned[0] = cues_opens[0] = 0
     sys.modules["re"] = counting
@@ -201,7 +219,7 @@ for n in sizes:
     sys.modules["re"] = re
     if cues_opens[0] > 1:
         events.add(("open", "cues.json opened %d times in one call" % cues_opens[0]))
-    sizes_seen[str(n)] = {"rc": str(rc), "said": said, "opcodes": opcodes[0], "scanned": scanned[0]}
+    sizes_seen[n] = {"rc": str(rc), "said": said, "opcodes": opcodes[0], "scanned": scanned[0]}
 imports |= set(sys.modules) - before
 print(json.dumps({"imports": sorted(imports), "events": sorted(events), "sizes": sizes_seen}))
 """
@@ -217,46 +235,56 @@ def main():
             re.search(cue["pattern"], ev["tool_response"]["stdout"][:65536], re.I)
     print(json.dumps({}))
     return 0
+if __name__ == "__main__":
+    sys.exit(main())
 """
 
 
-def payload(n):
-    text = "x" * (min(n, 65536) - 100) + "\n1 failed\n" + "x" * max(0, n - 65536)
-    return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash",
-                       "tool_input": {"command": "pytest"}, "tool_response": {"stdout": text}})
+def payload(n, tool="Bash"):
+    """One event of n characters of output, and as many of new input for tools that write."""
+    text = "x" * (min(n, 65536) - 100) + TRIGGER + "x" * max(0, n - 65536)
+    wrote = {"file_path": "a.py", "new_string": text, "edits": [{"new_string": text}]}
+    return json.dumps({"hook_event_name": "PostToolUse", "tool_name": tool,
+                       "tool_input": {"command": "pytest"} if tool == "Bash" else wrote,
+                       "tool_response": {"stdout": text}})
 
 
 def cue_env():
     return {k: v for k, v in os.environ.items() if k != "STEERING_CUES_DISABLE"}
 
 
-def process_cpu(cue):
+def process_cpu(cue, tool="Bash"):
     """CPU seconds of one cold cue process, and its children, on a payload at the cut."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    subprocess.run([sys.executable, str(cue)], input=payload(SIZES[1]), capture_output=True,
-                   text=True, env=cue_env())
+    done = subprocess.run([sys.executable, "-S", "-I", str(cue)], input=payload(SIZES[1], tool),
+                          capture_output=True, text=True, env=cue_env(), timeout=300)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    assert done.returncode == 0, done.stderr
     return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
 
 
-def probe(cue=CUE):
-    out = subprocess.run([sys.executable, "-S", "-I", "-c", PROBE, str(cue), json.dumps(list(SIZES))],
-                         capture_output=True, text=True, env=cue_env())
+def probe(cue=CUE, tool="Bash"):
+    out = subprocess.run([sys.executable, "-S", "-I", "-c", PROBE, str(cue)],
+                         input=json.dumps({str(n): payload(n, tool) for n in SIZES}),
+                         capture_output=True, text=True, env=cue_env(), timeout=300)
     assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+    return {**json.loads(out.stdout), "tool": tool, "cues": (Path(cue).parent / "cues.json").read_text()}
 
 
-def cpu_ratio(cue):
-    with stub_cue() as base:
-        return process_cpu(cue) / process_cpu(base)
+def cpu_ratio(cue, tool="Bash"):
+    # The baseline never runs a plugin's own regexes: a slow one must show against it.
+    with stub_cue(STUB_CUES) as base:
+        cost = process_cpu(base, tool)
+        assert cost > 0, "the stub cue took no measurable CPU"
+        return process_cpu(cue, tool) / cost
 
 
 @contextlib.contextmanager
-def stub_cue():
+def stub_cue(cues):
     with tempfile.TemporaryDirectory() as d:
         cue = Path(d) / "cue"
         cue.write_text(STUB)
-        (Path(d) / "cues.json").write_text((CUE.parent / "cues.json").read_text())
+        (Path(d) / "cues.json").write_text(cues)
         yield cue
 
 
@@ -265,16 +293,17 @@ def is_spawning(module):
 
 
 @functools.lru_cache(maxsize=None)
-def stub():
-    """What the probe sees for a cue that does only the unavoidable job."""
-    with stub_cue() as cue:
-        result = probe(cue)
+def stub(tool, cues):
+    """What the probe sees for a cue that does only the unavoidable job, compiling the same
+    patterns, which is Python-level work."""
+    with stub_cue(cues) as cue:
+        result = probe(cue, tool)
     assert not [m for m in result["imports"] if is_spawning(m)], result["imports"]
     return result
 
 
 def extra_imports(result):
-    return sorted(set(result["imports"]) - set(stub()["imports"]))
+    return sorted(set(result["imports"]) - set(stub(result["tool"], result["cues"])["imports"]))
 
 
 def is_foreign(module):
@@ -287,11 +316,11 @@ def seen(kind):
 
 def per_size(why):
     """A rule over each payload size: why(n, what was seen at n) is a message or None."""
-    return lambda r: [m for n in SIZES if (m := why(n, r["sizes"][str(n)]))]
+    return lambda r: [m for n in SIZES if (m := why(r, n, r["sizes"][str(n)]))]
 
 
-def too_many_opcodes(n, got):
-    limit = OPCODES_OVER_STUB * stub()["sizes"][str(n)]["opcodes"]
+def too_many_opcodes(r, n, got):
+    limit = OPCODES_OVER_STUB * stub(r["tool"], r["cues"])["sizes"][str(n)]["opcodes"]
     return f"{got['opcodes']} opcodes at {n} chars, limit {limit}" if got["opcodes"] > limit else None
 
 
@@ -303,8 +332,8 @@ def grows_past_cut(r):
 # Why a cue path is not cheap, one entry per rule. All but the CPU ceiling are counts, so
 # they come out the same however loaded the host is.
 RULES = {
-    "returns": per_size(lambda n, got: got["rc"] != "0" and f"main() returned {got['rc']} at {n} chars"),
-    "fires": per_size(lambda n, got: "[evidence-before-done]" not in got["said"] and f"no cue at {n} chars"),
+    "returns": per_size(lambda r, n, got: got["rc"] != "0" and f"exit {got['rc']} at {n} chars"),
+    "fires": per_size(lambda r, n, got: f"[{r['plugin']}]" not in got["said"] and f"no cue at {n} chars"),
     "sleep": seen("sleep"),
     "spawn": seen("spawn"),
     "scan": seen("scan"),
@@ -314,24 +343,47 @@ RULES = {
     "stdlib-import": lambda r: [m for m in extra_imports(r) if not is_spawning(m) and not is_foreign(m)],
     "opcodes": per_size(too_many_opcodes),
     "grows-past-cut": grows_past_cut,
-    "regex-chars": per_size(lambda n, got: got["scanned"] > REGEX_CUTS * SIZES[1]
+    "regex-chars": per_size(lambda r, n, got: got["scanned"] > REGEX_CUTS * SIZES[1]
                             and f"{got['scanned']} chars handed to re at {n} chars"),
     "cpu-ceiling": lambda r: r["cpu"] > CPU_CEILING and f"{r['cpu']:.1f}x the CPU of the stub cue",
 }
 
 
-def judge(cue=CUE):
-    return verdict({**probe(cue), "cpu": cpu_ratio(cue)})
+def judge(cue=CUE, tool="Bash", plugin="evidence-before-done"):
+    return verdict({**probe(cue, tool), "cpu": cpu_ratio(cue, tool)}, plugin)
 
 
-def verdict(result):
+def verdict(result, plugin="evidence-before-done"):
+    result = {**result, "plugin": plugin}
     found = {name: rule(result) for name, rule in RULES.items()}
     return {name: why for name, why in found.items() if why}
 
 
-def test_post_tool_use_cue_path_stays_cheap_by_construction():
-    """Not seen: C-level work under the CPU ceiling, other tools, UserPromptSubmit, blocking waits."""
-    assert judge() == {}
+@pytest.mark.parametrize("plugin,tool", CASES, ids=[f"{p.name}-{t}" for p, t in CASES])
+def test_post_tool_use_cue_path_stays_cheap_by_construction(plugin, tool):
+    """Not seen: C-level work under the CPU ceiling, UserPromptSubmit, blocking waits."""
+    assert judge(plugin / "hooks" / "cue", tool, plugin.name) == {}
+
+
+def test_a_slow_regex_in_another_plugins_cue_file_is_reported(tmp_path):
+    other = ROOT / "remediation-ladder" / "hooks"
+    cues = json.loads((other / "cues.json").read_text())
+    cues.append({"event": "PostToolUse", "pattern": "x+y", "say": "never"})  # quadratic on a long run
+    (tmp_path / "cue").write_bytes((other / "cue").read_bytes())
+    (tmp_path / "cues.json").write_text(json.dumps(cues))
+    assert RULES["cpu-ceiling"]({"cpu": cpu_ratio(tmp_path / "cue")})
+
+
+def test_a_failing_cue_is_not_measured(tmp_path):
+    (tmp_path / "cue").write_text("raise SystemExit(1)\n")
+    with pytest.raises(AssertionError):
+        process_cpu(tmp_path / "cue")
+
+
+@pytest.mark.parametrize("module", ["time", "io"])
+def test_an_import_the_probe_already_holds_is_still_reported(tmp_path, module):
+    cue = planted(tmp_path, "def main():\n", "    ", f"import {module}")
+    assert module in verdict({**probe(cue), "cpu": 0})["stdlib-import"]
 
 
 # The fault space is WHERE a fault sits times WHAT it does. Each cell is planted into a
@@ -339,7 +391,8 @@ def test_post_tool_use_cue_path_stays_cheap_by_construction():
 WHERE = {  # (the line of the cue to plant after, indent and guard of the planted statement)
     "top": ("MAX_CHARS = 65536\n", ""),
     "main": ("def main():\n", "    "),
-    "gated": ("[:MAX_CHARS]\n        for cue in cues:\n", "            if len(any_text) > 20000: "),
+    "gated": ("[:MAX_CHARS]\n", "        if len(any_text) > 20000: "),
+    "script": ('if __name__ == "__main__":\n', "    "),
 }
 WHAT = {  # (one statement, the rule that must report it)
     "burn": ("sum(1 for _ in range(100_000))", "opcodes"),
