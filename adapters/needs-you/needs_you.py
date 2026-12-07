@@ -1347,7 +1347,6 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
                 taken = hearth_ack(e["session_id"], answers, e.get("items") or [], via)
                 outcome = "ok" if taken else "unreachable"
             if outcome in ("ok", "conflict"):
-                write_latest({**e, "items": [], "ts": time.time()})
                 prune_entry(e["session_id"])
         if outcome in ("ok", "conflict"):
             print("already settled" if outcome == "conflict" else "answered 1")
@@ -1366,7 +1365,6 @@ def cmd_ack(which: str, answers: list[str] | None = None, via: str = "terminal")
                     outcome = "ok"
                 else:
                     outcome = "unreachable"
-            write_latest({**e, "items": [], "ts": time.time()})
             if outcome in ("ok", "conflict"):
                 prune_entry(e["session_id"])
             else:
