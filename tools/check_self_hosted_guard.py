@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Fail when a job on a self-hosted runner can be started by a fork's pull request.
+"""Fail on a GitHub-hosted runner, or on a self-hosted job a fork's pull request can start.
+
+This repository runs only on self-hosted runners, so every `runs-on` must name
+`self-hosted` literally, with no hosted label and no expression.
 
 A pull request from a fork runs the fork's code. On a self-hosted runner that
 code runs on our own machine. Every job with `self-hosted` in `runs-on` must
@@ -14,6 +17,27 @@ from pathlib import Path
 
 GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+RUNS_ON = re.compile(r"^(\s*)runs-on:(.*)$")
+HOSTED = re.compile(r"\b(ubuntu|windows|macos)-[\w.]+", re.I)
+
+
+def not_self_hosted(text):
+    """Every `runs-on` that could put a job on a runner that is not ours."""
+    lines = [re.sub(r"(^|\s)#.*", "", l).rstrip() for l in text.splitlines()]
+    out = []
+    for i, line in enumerate(lines):
+        if not (m := RUNS_ON.match(line)):
+            continue
+        indent, value = len(m.group(1)), [m.group(2).strip()]
+        for more in lines[i + 1:]:      # a list or mapping written on the lines below
+            depth = len(more) - len(more.lstrip())
+            if more and not (depth > indent or (depth == indent and more.lstrip().startswith("- "))):
+                break
+            value.append(more.strip())
+        value = " ".join(v for v in value if v)
+        if "self-hosted" not in value or HOSTED.search(value) or "${{" in value:
+            out.append(f"line {i + 1}: runs-on is not self-hosted only: {value}")
+    return out
 
 
 def problems(text):
@@ -46,11 +70,13 @@ def problems(text):
 
 def main(argv):
     root = Path(argv[1] if len(argv) > 1 else ".github/workflows")
-    bad = [f"{p.name}: {m}" for p in sorted(root.glob("*.y*ml")) for m in problems(p.read_text(encoding="utf-8"))]
+    bad = [f"{p.name}: {m}" for p in sorted(root.glob("*.y*ml")) for check in (not_self_hosted, problems)
+           for m in check(p.read_text(encoding="utf-8"))]
     for b in bad:
         print(b)
     if bad:
-        print(f"Add to the job: if: github.event_name != 'pull_request' || {GUARD}")
+        print("Use runs-on: [self-hosted, linux, nervous-bus] and add to the job: "
+              f"if: github.event_name != 'pull_request' || {GUARD}")
     return 1 if bad else 0
 
 

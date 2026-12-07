@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,48 @@ class Guard(unittest.TestCase):
         root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
         for p in root.glob("*.y*ml"):
             self.assertEqual(guard.problems(p.read_text(encoding="utf-8")), [], p.name)
+
+
+HOSTED_FAULTS = {
+    "plain": "    runs-on: ubuntu-latest\n",
+    "quoted": "    runs-on: 'ubuntu-22.04'\n",
+    "inline list": "    runs-on: [macos-14]\n",
+    "block list": "    runs-on:\n      - windows-latest\n    steps: []\n",
+    "block list at the key's indent": "    runs-on:\n    - ubuntu-latest\n    steps: []\n",
+    "mixed with ours": "    runs-on: [self-hosted, ubuntu-latest]\n",
+    "matrix expression": "    runs-on: ${{ matrix.os }}\n",
+    "expression naming ours": "    runs-on: ${{ vars.X || 'self-hosted' }}\n",
+    "runner group": "    runs-on:\n      group: larger\n",
+    "comment naming ours": "    runs-on: ubuntu-latest  # not self-hosted\n",
+}
+OURS = {
+    "inline list": "    runs-on: [self-hosted, linux]\n    steps:\n      - run: echo ubuntu-latest\n",
+    "block list": "    runs-on:\n      - self-hosted\n      - linux\n    steps: []\n",
+}
+
+
+class SelfHostedOnly(unittest.TestCase):
+    def test_each_planted_hosted_runner_is_reported(self):
+        for name, job in HOSTED_FAULTS.items():
+            with self.subTest(name):
+                self.assertEqual(len(guard.not_self_hosted("jobs:\n  j:\n" + job)), 1)
+
+    def test_our_runner_passes(self):
+        for name, job in OURS.items():
+            with self.subTest(name):
+                self.assertEqual(guard.not_self_hosted("jobs:\n  j:\n" + job), [])
+
+    def test_the_command_fails_on_a_planted_workflow(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "x.yml").write_text("on:\n  push:\njobs:\n  j:\n    runs-on: ubuntu-latest\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(guard.main(["guard", d]), 1)
+        self.assertIn("x.yml: line 5", out.getvalue())
+
+    def test_this_repo_has_only_our_runners(self):
+        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        for p in root.glob("*.y*ml"):
+            self.assertEqual(guard.not_self_hosted(p.read_text(encoding="utf-8")), [], p.name)
 
 
 if __name__ == "__main__":
