@@ -16,28 +16,30 @@ import sys
 from pathlib import Path
 
 GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
-JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 RUNS_ON = re.compile(r"^(\s*)runs-on:(.*)$")
 HOSTED = re.compile(r"\b(ubuntu|windows|macos)-[\w.]+", re.I)
 
 
-def not_self_hosted(text):
-    """Every `runs-on` that could put a job on a runner that is not ours."""
+def runs_on(text):
+    """(line number, value) of every `runs-on`, whether written inline or on the lines below."""
     lines = [re.sub(r"(^|\s)#.*", "", l).rstrip() for l in text.splitlines()]
-    out = []
     for i, line in enumerate(lines):
         if not (m := RUNS_ON.match(line)):
             continue
         indent, value = len(m.group(1)), [m.group(2).strip()]
-        for more in lines[i + 1:]:      # a list or mapping written on the lines below
+        for more in lines[i + 1:]:
             depth = len(more) - len(more.lstrip())
             if more and not (depth > indent or (depth == indent and more.lstrip().startswith("- "))):
                 break
             value.append(more.strip())
-        value = " ".join(v for v in value if v)
-        if "self-hosted" not in value or HOSTED.search(value) or "${{" in value:
-            out.append(f"line {i + 1}: runs-on is not self-hosted only: {value}")
-    return out
+        yield i + 1, " ".join(v for v in value if v)
+
+
+def not_self_hosted(text):
+    """Every `runs-on` that could put a job on a runner that is not ours."""
+    return [f"line {n}: runs-on is not self-hosted only: {value}" for n, value in runs_on(text)
+            if "self-hosted" not in value or HOSTED.search(value) or "${{" in value]
 
 
 def problems(text):
@@ -54,12 +56,12 @@ def problems(text):
         elif in_jobs and job:
             body.append(l)
     triggers = text.split("\njobs:")[0]
-    on_pr = bool(re.search(r"^\s*pull_request:|^on:.*pull_request", triggers, re.M))
+    on_pr = bool(re.search(r"^\s*pull_request:|^on:.*pull_request|^\s*-\s*pull_request\b", triggers, re.M))
     on_target = "pull_request_target" in triggers
     out = []
     for name, body in jobs.items():
         b = "\n".join(body)
-        if not re.search(r"runs-on:.*self-hosted", b):
+        if not any("self-hosted" in value for _, value in runs_on(b)):
             continue
         if on_target:
             out.append(f"{name}: self-hosted job in a pull_request_target workflow")

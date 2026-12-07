@@ -36,6 +36,17 @@ class Guard(unittest.TestCase):
     def test_pull_request_target_fails_even_with_the_condition(self):
         self.assertEqual(len(guard.problems(WF.format(trigger="pull_request_target:", cond=COND))), 1)
 
+    def test_other_spellings_of_a_fork_trigger_and_our_runner_are_reported(self):
+        job = "jobs:\n  ours:  # note\n    runs-on: [self-hosted]\n"
+        block = "jobs:\n  ours:\n    runs-on:\n      - self-hosted\n      - linux\n"
+        for name, text in {
+            "inline triggers": "on: [push, pull_request]\n" + job,
+            "list of triggers": "on:\n  - push\n  - pull_request\n" + job,
+            "runs-on as a block list": "on:\n  pull_request:\n" + block,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(len(guard.problems(text)), 1)
+
     def test_this_repo_is_clean(self):
         root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
         for p in root.glob("*.y*ml"):
