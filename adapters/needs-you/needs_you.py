@@ -354,11 +354,14 @@ def _post_media(session_id: str, ts: float | None, media_uris: list[str], media_
         return
     if current.get("ts") != ts or not current.get("items") or current.get("acked"):
         return
+    if not current.get("pending_media"):  # another uploader already finished this turn
+        return
     if current.get("synced"):  # answered or dismissed on another surface: do not reopen it
         did = urllib.parse.quote(decision_id_for(session_id), safe="")
         st, row = _HearthClient(timeout=CLI_TIMEOUT).get(f"/api/decisions/{did}")
-        if st == 200 and isinstance(row, dict) and row.get("status") != "pending":
-            if (read_latest(session_id) or current).get("ts") == ts:
+        status = row.get("status") if st == 200 and isinstance(row, dict) else None
+        if status != "pending":  # unconfirmed is not pending: a post could reopen the card
+            if status and (read_latest(session_id) or current).get("ts") == ts:
                 prune_entry(session_id)
             return
     if (read_latest(session_id) or current).get("ts") != ts:
@@ -369,7 +372,9 @@ def _post_media(session_id: str, ts: float | None, media_uris: list[str], media_
         updated.pop("media_error", None)
     elif media_error:
         updated["media_error"] = media_error
-    sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
+    posted = sync_entry_to_hearth(updated, timeout=CLI_TIMEOUT)
+    if current.get("synced") and posted in ("error_http", "cached_offline"):
+        write_entry(current)  # the card has its text; a replay later could reopen it
     # A later turn or an ack can land while that post is in flight, and the post then
     # overwrote it, in Hearth and in the cache. Put the newer state back.
     while (latest := read_latest(session_id)) and latest.get("ts") != ts:
@@ -699,7 +704,7 @@ def card_lock():
     """An ack and the media uploader take turns, so neither posts over the other. The Stop
     hook never takes it: it records its intent with write_latest and does not wait."""
     HOME.mkdir(parents=True, exist_ok=True)
-    with open(HOME / "cards.lock", "w") as f:
+    with open(HOME / "cards.lock", "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 

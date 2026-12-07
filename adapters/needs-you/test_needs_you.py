@@ -2,6 +2,7 @@ import fcntl
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -1062,6 +1063,14 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
                   mock.patch.object(ny, "spawn_media_upload", tracked)):
             p.start()
             self.addCleanup(p.stop)
+        self.addCleanup(self._reap_uploaders)
+
+    def _reap_uploaders(self):
+        """After a failed assertion, end what is still running and release its handle."""
+        for child in filter(None, self.uploaders):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
 
     def _join_uploader(self):
         self.assertEqual(self.uploaders.pop().wait(timeout=HANG_S), 0)
@@ -1563,6 +1572,51 @@ class UploaderOvertaken(unittest.TestCase):
         self.assertEqual(self._card()["status"], "answered")
         self.assertNotIn("media", self._card())
         self.assertIsNone(self._cache())
+
+    def _upload_after_settling(self, unreachable_for):
+        self._first_turn()
+        self._card()["status"] = "answered"
+        real = ny._HearthClient.request
+
+        def request(client, method, path, body=None):
+            return (None, None) if method in unreachable_for else real(client, method, path, body)
+
+        with mock.patch.object(ny._HearthClient, "request", request):
+            self._upload()
+        ny.list_entries()
+        self.assertEqual(self._card()["status"], "answered")
+
+    def test_an_unreachable_hearth_does_not_queue_a_reopening(self):
+        self._upload_after_settling({"GET", "POST"})
+
+    def test_an_unconfirmed_status_is_not_posted_over(self):
+        self._upload_after_settling({"GET"})
+
+    def test_a_failed_media_post_is_not_replayed_later(self):
+        self._first_turn()
+        real = ny._HearthClient.request
+
+        def request(client, method, path, body=None):
+            return (None, None) if method == "POST" else real(client, method, path, body)
+
+        with mock.patch.object(ny._HearthClient, "request", request):
+            self._upload()
+        self.assertEqual((self._cache()["synced"], self._cache().get("pending_sync")), (True, False))
+
+    def test_a_second_uploader_for_the_same_turn_does_nothing(self):
+        self._first_turn()
+        ts = self._cache()["ts"]
+        self._upload()
+        sent = len(self.srv.requests)
+        ny._post_media("r1", ts, [], "timed out")
+        self.assertEqual(len(self.srv.requests), sent)
+        self.assertNotIn("media_error", self._cache())
+
+    def test_taking_the_lock_leaves_the_lock_file_alone(self):
+        (self.tmp / "cards.lock").write_text("kept")
+        with ny.card_lock():
+            pass
+        self.assertEqual((self.tmp / "cards.lock").read_text(), "kept")
 
     def test_listing_sweeps_only_old_intent_files(self):
         self._first_turn()
