@@ -178,12 +178,21 @@ def is_choice_shaped(item: str) -> bool:
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 _URL_RE = re.compile(r"(?:https?|hearth|file)://[^\s<>)\]]+", re.I)
 _DECISION_LEAD_RE = re.compile(
-    r"^\W*(?:decide|ratify|rule\s+on|pick|choose|tell\s+me\s+whether|"
-    r"should\s+(?:i|we)|whether|which)\b",
+    r"^\W*(?:decide|ratify|rule\s+on|pick(?!\s+(?:up|out)\b)|choose|"
+    r"tell\s+me\s+whether|should\s+(?:i|we)|whether|which|"
+    r"(?:do|does|did|would|will|can|could|is|are)\s+(?:you|we|i|it|this|that|the)\b|"
+    r"(?:ok|okay)\s+to|confirm\s+(?:that|whether|if))",
     re.I,
 )
 _AWAITS_RULING_RE = re.compile(r"\bawaits?\s+(?:a|an|your)\s+(?:ruling|decision)\b", re.I)
-_VERDICT_OR_RE = re.compile(r"^\W*(?:accept|approve|merge)\b[^.!?\n]*\bor\b", re.I)
+_VERDICT_OR_RE = re.compile(
+    r"^\W*(?:accept|approve|merge)\b(?:[^.!?\n]|\.(?=\S))*\bor\b", re.I)
+_ASKS_ANSWER_RE = re.compile(
+    r"\b(?:(?:say|tell\s+me|let\s+me\s+know)\s+(?:which|whether|if|what)|"
+    r"need\s+(?:a|your)\s+(?:call|ruling|decision|answer|verdict)|"
+    r"i\s+recommend)\b",
+    re.I,
+)
 
 
 def is_decision_shaped(item: str) -> bool:
@@ -192,12 +201,13 @@ def is_decision_shaped(item: str) -> bool:
     string or an inline token never counts as a question."""
     if is_choice_shaped(item):
         return True
-    text = _CODE_SPAN_RE.sub(" ", _URL_RE.sub(" ", item)).replace("*", "")
+    text = _URL_RE.sub(" ", _CODE_SPAN_RE.sub(" ", item)).replace("*", "")
     return bool(
         "?" in text
         or _DECISION_LEAD_RE.search(text)
         or _AWAITS_RULING_RE.search(text)
         or _VERDICT_OR_RE.search(text)
+        or _ASKS_ANSWER_RE.search(text)
     )
 
 
