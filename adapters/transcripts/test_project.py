@@ -366,6 +366,13 @@ def test_git_saying_not_a_repository_is_a_clean_none(tmp_path, monkeypatch):
     assert project._git_repo(str(tmp_path), "/nowhere") is None
 
 
+def test_a_not_a_repository_answer_is_none_whatever_its_case_or_stdout(tmp_path, monkeypatch):
+    project.cache_clear()
+    monkeypatch.setattr(project.subprocess, "run", lambda *a, **kw: _completed(
+        128, "fatal: Not a git repository", stdout=".git\n"))
+    assert project._git_repo(str(tmp_path), "/nowhere") is None
+
+
 def test_unknown_checkout_state_keeps_the_cwd_answer(home, monkeypatch):
     cwd = str(home / "projects/repo-a")
     monkeypatch.setattr(project, "project_of_transcript", lambda t: "other")

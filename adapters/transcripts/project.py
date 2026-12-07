@@ -197,8 +197,10 @@ def _git_repo(path: str, home: str) -> Optional[tuple[str, str]]:
     except (OSError, subprocess.SubprocessError) as e:
         raise ProbeFailed(path) from e
     out = run.stdout.strip()
-    if run.returncode != 0 and "not a git repository" not in (run.stderr or ""):
-        raise ProbeFailed(path)               # killed, ownership refusal, or any other error
+    if run.returncode != 0:
+        if "not a git repository" not in (run.stderr or "").lower():
+            raise ProbeFailed(path)           # killed, ownership refusal, or any other error
+        return None
     if not out:
         return None
     common = os.path.normpath(out if os.path.isabs(out) else os.path.join(path, out))
