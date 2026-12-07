@@ -95,8 +95,8 @@ TRIGGER = "\n1 failed\nsleep 30  # noqa\n"
 STUB_CUES = json.dumps([{"event": "PostToolUse", "pattern": "1 failed", "say": "x"}])
 SIZES = (16384, 65536, 262144)  # MAX_CHARS is 65536: the last size is four times past the cut
 OPCODES_OVER_STUB = 3   # Python-level work of one cold call, against a stub cue doing the same job
-REGEX_CUTS = 4          # characters handed to re in one call, in multiples of the cut
-CPU_CEILING = 6         # one cold process against the stub's, for work inside C that no count sees
+CPU_CEILING = 3         # one cold process against the stub's, for work inside C that no count sees
+SAMPLES = 3             # the cheapest of these is the cost: a busy host only ever adds to it
 # Runs the cue in a fresh interpreter started with -S -I (no site preloads), cold, as the
 # harness does on every call. Audit events record imports, file opens, directory scans,
 # process starts and sockets during module load and during every call. The work itself is
@@ -200,14 +200,7 @@ def cold_call(p):
     return rc, out
 
 
-# One audited load first, so that later counts do not include first-time imports.
-watching[0] = True
-exec(code, namespace("cue_probe"))
-watching[0] = False
-if cues_opens[0]:
-    events.add(("open", "cues.json opened while loading"))
-sizes_seen = {}
-for n, p in payloads.items():
+def counted(p):
     re.purge()
     opcodes[0] = scanned[0] = cues_opens[0] = 0
     sys.modules["re"] = counting
@@ -219,9 +212,14 @@ for n, p in payloads.items():
     sys.modules["re"] = re
     if cues_opens[0] > 1:
         events.add(("open", "cues.json opened %d times in one call" % cues_opens[0]))
-    sizes_seen[n] = {"rc": str(rc), "said": said, "opcodes": opcodes[0], "scanned": scanned[0]}
+    return {"rc": str(rc), "said": said, "opcodes": opcodes[0], "scanned": scanned[0]}
+
+
+# The first call is the one every real hook makes: a new process, nothing warm yet.
+first = counted(next(iter(payloads.values())))
+sizes_seen = {n: counted(p) for n, p in payloads.items()}
 imports |= set(sys.modules) - before
-print(json.dumps({"imports": sorted(imports), "events": sorted(events), "sizes": sizes_seen}))
+print(json.dumps({"imports": sorted(imports), "events": sorted(events), "first": first, "sizes": sizes_seen}))
 """
 
 # The imports and the kind of work a cue is allowed: whatever this loads is free.
@@ -253,10 +251,10 @@ def cue_env():
     return {k: v for k, v in os.environ.items() if k != "STEERING_CUES_DISABLE"}
 
 
-def process_cpu(cue, tool="Bash"):
-    """CPU seconds of one cold cue process, and its children, on a payload at the cut."""
+def process_cpu(cue, tool="Bash", size=SIZES[1]):
+    """CPU seconds of one cold cue process, and its children."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    done = subprocess.run([sys.executable, "-S", "-I", str(cue)], input=payload(SIZES[1], tool),
+    done = subprocess.run([sys.executable, "-S", "-I", str(cue)], input=payload(size, tool),
                           capture_output=True, text=True, env=cue_env(), timeout=300)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     assert done.returncode == 0, done.stderr
@@ -272,11 +270,15 @@ def probe(cue=CUE, tool="Bash"):
 
 
 def cpu_ratio(cue, tool="Bash"):
+    """The cue's CPU against the stub's, at the cut and past it, whichever is worse."""
     # The baseline never runs a plugin's own regexes: a slow one must show against it.
     with stub_cue(STUB_CUES) as base:
-        cost = process_cpu(base, tool)
-        assert cost > 0, "the stub cue took no measurable CPU"
-        return process_cpu(cue, tool) / cost
+        worst = 0
+        for size in SIZES[1:]:
+            cost = min(process_cpu(base, tool, size) for _ in range(SAMPLES))
+            assert cost > 0, "the stub cue took no measurable CPU"
+            worst = max(worst, min(process_cpu(cue, tool, size) for _ in range(SAMPLES)) / cost)
+        return worst
 
 
 @contextlib.contextmanager
@@ -319,9 +321,18 @@ def per_size(why):
     return lambda r: [m for n in SIZES if (m := why(r, n, r["sizes"][str(n)]))]
 
 
-def too_many_opcodes(r, n, got):
-    limit = OPCODES_OVER_STUB * stub(r["tool"], r["cues"])["sizes"][str(n)]["opcodes"]
-    return f"{got['opcodes']} opcodes at {n} chars, limit {limit}" if got["opcodes"] > limit else None
+def too_many_opcodes(r):
+    base = stub(r["tool"], r["cues"])
+    calls = [("the first call", r["first"], base["first"])]
+    calls += [(f"{n} chars", r["sizes"][str(n)], base["sizes"][str(n)]) for n in SIZES]
+    return [f"{got['opcodes']} opcodes at {where}, limit {OPCODES_OVER_STUB * least['opcodes']}"
+            for where, got, least in calls if got["opcodes"] > OPCODES_OVER_STUB * least["opcodes"]]
+
+
+def too_many_scanned(r, n, got):
+    # Past the cut the stub hands every cue one full cut, and no more.
+    limit = stub(r["tool"], r["cues"])["sizes"][str(SIZES[-1])]["scanned"]
+    return got["scanned"] > limit and f"{got['scanned']} chars handed to re at {n} chars, limit {limit}"
 
 
 def grows_past_cut(r):
@@ -341,10 +352,9 @@ RULES = {
     "spawning-import": lambda r: [m for m in extra_imports(r) if is_spawning(m)],
     "foreign-import": lambda r: [m for m in extra_imports(r) if is_foreign(m)],
     "stdlib-import": lambda r: [m for m in extra_imports(r) if not is_spawning(m) and not is_foreign(m)],
-    "opcodes": per_size(too_many_opcodes),
+    "opcodes": too_many_opcodes,
     "grows-past-cut": grows_past_cut,
-    "regex-chars": per_size(lambda r, n, got: got["scanned"] > REGEX_CUTS * SIZES[1]
-                            and f"{got['scanned']} chars handed to re at {n} chars"),
+    "regex-chars": per_size(too_many_scanned),
     "cpu-ceiling": lambda r: r["cpu"] > CPU_CEILING and f"{r['cpu']:.1f}x the CPU of the stub cue",
 }
 
@@ -365,13 +375,32 @@ def test_post_tool_use_cue_path_stays_cheap_by_construction(plugin, tool):
     assert judge(plugin / "hooks" / "cue", tool, plugin.name) == {}
 
 
+def with_more_cues(tmp_path, plugin, more):
+    """A copy of a plugin's cue with extra entries in its cue file."""
+    hooks = ROOT / plugin / "hooks"
+    (tmp_path / "cue").write_bytes((hooks / "cue").read_bytes())
+    (tmp_path / "cues.json").write_text(json.dumps(json.loads((hooks / "cues.json").read_text()) + more))
+    return tmp_path / "cue"
+
+
 def test_a_slow_regex_in_another_plugins_cue_file_is_reported(tmp_path):
-    other = ROOT / "remediation-ladder" / "hooks"
-    cues = json.loads((other / "cues.json").read_text())
-    cues.append({"event": "PostToolUse", "pattern": "x+y", "say": "never"})  # quadratic on a long run
-    (tmp_path / "cue").write_bytes((other / "cue").read_bytes())
-    (tmp_path / "cues.json").write_text(json.dumps(cues))
-    assert RULES["cpu-ceiling"]({"cpu": cpu_ratio(tmp_path / "cue")})
+    slow = {"event": "PostToolUse", "pattern": "x{1,600}y", "say": "never"}  # backtracks at every start
+    cue = with_more_cues(tmp_path, "remediation-ladder", [slow])
+    assert RULES["cpu-ceiling"]({"cpu": cpu_ratio(cue)})
+
+
+def test_more_cheap_cues_stay_green(tmp_path):
+    more = [{"event": "PostToolUse", "tools": ["Bash"], "pattern": rf"\bzzq{i}\b", "say": "never"}
+            for i in range(5)]
+    assert judge(with_more_cues(tmp_path, "remediation-ladder", more), "Bash", "remediation-ladder") == {}
+
+
+def test_every_tool_a_plugin_runs_the_cue_for_is_judged():
+    wired = {(plugin, tool) for plugin in PLUGINS
+             for entry in json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"].get("PostToolUse", [])
+             if any(h.get("command", "").endswith("/hooks/cue") for h in entry["hooks"])
+             for tool in entry["matcher"].split("|")}
+    assert set(CASES) == wired
 
 
 def test_a_failing_cue_is_not_measured(tmp_path):
@@ -397,9 +426,9 @@ WHERE = {  # (the line of the cue to plant after, indent and guard of the plante
 WHAT = {  # (one statement, the rule that must report it)
     "burn": ("sum(1 for _ in range(100_000))", "opcodes"),
     # The three kinds of work no count sees:
-    "c-burn": ("sum(range(80_000_000))", "cpu-ceiling"),
-    "backtracking": ("re.search('(a+)+$', 'a' * 24 + '!')", "cpu-ceiling"),
-    "c-copies": ("sum(map(len, map(('x' * 300_000).__getitem__, map(slice, range(300_000), [None] * 300_000))))",
+    "c-burn": ("sum(range(20_000_000))", "cpu-ceiling"),
+    "backtracking": ("re.search('(a+)+$', 'a' * 22 + '!')", "cpu-ceiling"),
+    "c-copies": ("sum(map(len, map(('x' * 150_000).__getitem__, map(slice, range(150_000), [None] * 150_000))))",
                  "cpu-ceiling"),
     "sleep": ("__import__('time').sleep(0.01)", "sleep"),
     "spawn": ("os.system('true')", "spawn"),
@@ -413,6 +442,11 @@ CELLS = {f"{where}-{what}": (*WHERE[where], stmt, rule)
          for where in WHERE for what, (stmt, rule) in WHAT.items()}
 # Faults that are not a statement added somewhere: the rules about what the cue does.
 OTHERS = {
+    "edge-burn": ("def main():\n", "    ", "sum(range(6_000_000))", "cpu-ceiling"),
+    "burn-past-the-cut": ("[:MAX_CHARS]\n", "        ",
+                          "if len(str(ev.get('tool_response'))) > 250000: sum(range(20_000_000))", "cpu-ceiling"),
+    "state-on-an-imported-module": ("MAX_CHARS = 65536\n", "", "if not hasattr(json, '_warm'):\n"
+                                    "    json._warm = 1\n    for _ in range(200_000): pass", "opcodes"),
     "wrong-exit": ("def main():\n", "    ", "return 1", "returns"),
     "early-return": ("def main():\n", "    ", "return 0", "fires"),
     "stops-firing-on-big-text": ("[:MAX_CHARS]\n", "        ", "if len(any_text) > 20000: return 0", "fires"),
