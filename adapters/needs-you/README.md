@@ -18,8 +18,9 @@ the initial sync. A later `**Needs you:** nothing` withdraws the session's decis
 
 The worker does not re-post a card that was answered or dismissed during the upload. Each turn and
 ack also records what the card should now say in `<session_id>.latest`, so a worker whose post was
-overtaken puts the newer state back. An answer given on another surface in the moment between the
-worker's status check and its post is not seen.
+overtaken puts the newer state back. `needs-you ack` and the worker's post take turns through
+`cards.lock`. An answer given on another surface in the moment between the worker's status check
+and its post is not seen.
 
 The local JSON under `~/.local/state/needs-you/sessions/` is an offline cache: written after a
 successful post, replayed on the next reachable run if Hearth was down, and pruned once the

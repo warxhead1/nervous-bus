@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import os
@@ -1520,22 +1521,58 @@ class UploaderOvertaken(unittest.TestCase):
         self.assertEqual(self._cache()["items"], ["compare shot.png"])
         self.spawned.assert_called_once_with("r1")
 
-    def test_a_terminal_ack_during_the_post_stays_closed(self):
+    def _ack_during_the_post(self, answers):
+        """The uploader is about to post when an ack arrives. The ack runs as far as it can:
+        either its answer reaches Hearth and the post then lands, or it waits for the post."""
         self._first_turn()
+        posting, go = threading.Event(), threading.Event()
+        uploader = threading.Thread(
+            target=lambda: self._upload(during_post=lambda: (posting.set(), go.wait(HANG_S))))
+        respond, flock = ny.hearth_respond, fcntl.flock
 
-        def ack():
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(ny.cmd_ack("r1"), 0)
+        def responded(*args, **kwargs):
+            out = respond(*args, **kwargs)
+            go.set()
+            uploader.join(HANG_S)
+            return out
 
-        self._upload(during_post=ack)
-        self.assertNotEqual(self._card()["status"], "pending")
+        def locking(f, op):
+            if threading.current_thread() is not uploader:
+                go.set()
+            flock(f, op)
+
+        uploader.start()
+        self.assertTrue(posting.wait(HANG_S))
+        with mock.patch.object(ny, "hearth_respond", responded), \
+                mock.patch.object(fcntl, "flock", locking), redirect_stdout(io.StringIO()):
+            self.assertEqual(ny.cmd_ack("r1", answers), 0)
+        uploader.join(HANG_S)
+        self.assertFalse(uploader.is_alive())
+        self.assertEqual(self._card()["status"], "answered")
         self.assertIsNone(self._cache())
+
+    def test_a_terminal_ack_during_the_post_stays_closed(self):
+        self._ack_during_the_post(None)
+
+    def test_an_answer_during_the_post_stays_closed(self):
+        self._ack_during_the_post(["done"])
 
     def test_a_card_settled_elsewhere_during_the_upload_is_not_reopened(self):
         self._first_turn()
         self._upload(during_upload=lambda: self._card().update(status="answered"))
         self.assertEqual(self._card()["status"], "answered")
         self.assertNotIn("media", self._card())
+        self.assertIsNone(self._cache())
+
+    def test_listing_sweeps_only_old_intent_files(self):
+        self._first_turn()
+        old, new = (self.tmp / "sessions" / f"{n}.latest" for n in ("old", "new"))
+        for f in (old, new):
+            f.write_text("{}")
+        past = time.time() - ny.LATEST_KEEP_S - 60
+        os.utime(old, (past, past))
+        ny.list_entries()
+        self.assertEqual((old.exists(), new.exists()), (False, True))
 
 
 if __name__ == "__main__":
