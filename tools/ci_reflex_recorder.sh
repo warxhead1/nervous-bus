@@ -16,7 +16,8 @@ cp -r /src /home/tester/nbus
 chown -R tester:tester /home/tester/nbus
 exec su tester -c "
   set -euo pipefail
-  export PATH=\$PATH:/usr/local/bin
+  export PATH=/usr/local/bin:\$PATH
+  test \"\$(command -v python)\" = /usr/local/bin/python
   cd /home/tester/nbus
   python -m venv /home/tester/venv
   . /home/tester/venv/bin/activate

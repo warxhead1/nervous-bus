@@ -2,7 +2,7 @@
 """Fail on a GitHub-hosted runner, or on a self-hosted job a fork's pull request can start.
 
 This repository runs only on self-hosted runners, so every `runs-on` must name
-`self-hosted` literally, with no hosted label and no expression.
+`self-hosted` as a label of its own, with no hosted label and no expression.
 
 A pull request from a fork runs the fork's code. On a self-hosted runner that
 code runs on our own machine. Every job with `self-hosted` in `runs-on` must
@@ -15,64 +15,60 @@ import re
 import sys
 from pathlib import Path
 
+import yaml  # a missing PyYAML stops the guard, it never passes
+
 GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
-JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-RUNS_ON = re.compile(r"^(\s*)runs-on:(.*)$")
-HOSTED = re.compile(r"\b(ubuntu|windows|macos)-[\w.]+", re.I)
+HOSTED = re.compile(r"(ubuntu|windows|macos)-[\w.-]+", re.I)
 
 
-def runs_on(text):
-    """(line number, value) of every `runs-on`, whether written inline or on the lines below."""
-    lines = [re.sub(r"(^|\s)#.*", "", l).rstrip() for l in text.splitlines()]
-    for i, line in enumerate(lines):
-        if not (m := RUNS_ON.match(line)):
-            continue
-        indent, value = len(m.group(1)), [m.group(2).strip()]
-        for more in lines[i + 1:]:
-            depth = len(more) - len(more.lstrip())
-            if more and not (depth > indent or (depth == indent and more.lstrip().startswith("- "))):
-                break
-            value.append(more.strip())
-        yield i + 1, " ".join(v for v in value if v)
+def workflow(text):
+    """(trigger names, {job name: job}) with every scalar left as the string it was written as."""
+    doc = yaml.load(text, Loader=yaml.BaseLoader) or {}
+    on = doc.get("on") or []
+    return set([on] if isinstance(on, str) else on), doc.get("jobs") or {}
+
+
+def labels(runs_on):
+    """The exact labels a `runs-on` asks for. A runner group name is not a label."""
+    if isinstance(runs_on, dict):
+        runs_on = runs_on.get("labels") or []
+    return [runs_on] if isinstance(runs_on, str) else list(runs_on or [])
 
 
 def not_self_hosted(text):
-    """Every `runs-on` that could put a job on a runner that is not ours."""
-    return [f"line {n}: runs-on is not self-hosted only: {value}" for n, value in runs_on(text)
-            if "self-hosted" not in value or HOSTED.search(value) or "${{" in value]
+    """Every job that could land on a runner that is not ours."""
+    out = []
+    for name, job in workflow(text)[1].items():
+        if "runs-on" not in job:      # calls a reusable workflow
+            continue
+        got = labels(job["runs-on"])
+        if "self-hosted" not in got or any(HOSTED.fullmatch(l) or "${{" in l for l in got):
+            out.append(f"{name}: runs-on is not self-hosted only: {job['runs-on']}")
+    return out
 
 
 def problems(text):
-    lines = text.splitlines()
-    head = "\n".join(l for l in lines if not l.startswith(" "))
-    in_jobs, job, body, jobs = False, None, [], {}
-    for l in lines:
-        if re.match(r"^jobs:\s*$", l):
-            in_jobs = True
-            continue
-        if in_jobs and (m := JOB.match(l)):
-            job, body = m.group(1), []
-            jobs[job] = body
-        elif in_jobs and job:
-            body.append(l)
-    triggers = text.split("\njobs:")[0]
-    on_pr = bool(re.search(r"^\s*pull_request:|^on:.*pull_request|^\s*-\s*pull_request\b", triggers, re.M))
+    triggers, jobs = workflow(text)
     on_target = "pull_request_target" in triggers
+    on_pr = any(t.startswith("pull_request") for t in triggers)
     out = []
-    for name, body in jobs.items():
-        b = "\n".join(body)
-        if not any("self-hosted" in value for _, value in runs_on(b)):
+    for name, job in jobs.items():
+        if "self-hosted" not in labels(job.get("runs-on")):
             continue
         if on_target:
             out.append(f"{name}: self-hosted job in a pull_request_target workflow")
-        elif on_pr and GUARD not in b:
+        elif on_pr and GUARD not in job.get("if", ""):
             out.append(f"{name}: self-hosted job has no same-repo condition")
     return out
 
 
 def main(argv):
     root = Path(argv[1] if len(argv) > 1 else ".github/workflows")
-    bad = [f"{p.name}: {m}" for p in sorted(root.glob("*.y*ml")) for check in (not_self_hosted, problems)
+    files = sorted(root.glob("*.y*ml"))
+    if not files:
+        print(f"no workflow files in {root}")
+        return 1
+    bad = [f"{p.name}: {m}" for p in files for check in (not_self_hosted, problems)
            for m in check(p.read_text(encoding="utf-8"))]
     for b in bad:
         print(b)

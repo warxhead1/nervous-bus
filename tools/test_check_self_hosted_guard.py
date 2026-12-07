@@ -5,6 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    import yaml  # noqa: F401  runner-guard.yml runs the guard itself first, which fails without it
+except ImportError:
+    raise unittest.SkipTest("PyYAML is not installed")
+
 spec = importlib.util.spec_from_file_location("guard", Path(__file__).with_name("check_self_hosted_guard.py"))
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
@@ -20,6 +25,7 @@ jobs:
     steps:
       - run: make
 """
+REPO_WORKFLOWS = sorted((Path(__file__).resolve().parents[1] / ".github" / "workflows").glob("*.y*ml"))
 COND = "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"
 
 
@@ -47,9 +53,21 @@ class Guard(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(len(guard.problems(text)), 1)
 
+    def test_comments_and_quotes_do_not_hide_a_fork_job(self):
+        job = "  ours:\n    runs-on: [self-hosted]\n"
+        for name, text in {
+            "comment on jobs": "on:\n  pull_request:\njobs: # note\n" + job,
+            "quoted trigger key": 'on:\n  "pull_request":\njobs:\n' + job,
+            "quoted trigger item": 'on:\n  - "pull_request"\njobs:\n' + job,
+            "condition only in a step": "on: pull_request\njobs:\n" + job
+                                        + "    steps:\n      - if: " + guard.GUARD + "\n        run: make\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(len(guard.problems(text)), 1)
+
     def test_this_repo_is_clean(self):
-        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        for p in root.glob("*.y*ml"):
+        self.assertTrue(REPO_WORKFLOWS)
+        for p in REPO_WORKFLOWS:
             self.assertEqual(guard.problems(p.read_text(encoding="utf-8")), [], p.name)
 
 
@@ -63,11 +81,16 @@ HOSTED_FAULTS = {
     "matrix expression": "    runs-on: ${{ matrix.os }}\n",
     "expression naming ours": "    runs-on: ${{ vars.X || 'self-hosted' }}\n",
     "runner group": "    runs-on:\n      group: larger\n",
+    "group named like our label": "    runs-on:\n      group: self-hosted\n",
+    "label that only contains ours": "    runs-on: not-self-hosted\n",
     "comment naming ours": "    runs-on: ubuntu-latest  # not self-hosted\n",
 }
 OURS = {
     "inline list": "    runs-on: [self-hosted, linux]\n    steps:\n      - run: echo ubuntu-latest\n",
     "block list": "    runs-on:\n      - self-hosted\n      - linux\n    steps: []\n",
+    "group with our label": "    runs-on:\n      group: g\n      labels: [self-hosted]\n",
+    "a script that mentions a hosted runner":
+        "    runs-on: [self-hosted]\n    steps:\n      - run: |\n          runs-on: ubuntu-latest\n",
 }
 
 
@@ -87,11 +110,17 @@ class SelfHostedOnly(unittest.TestCase):
             Path(d, "x.yml").write_text("on:\n  push:\njobs:\n  j:\n    runs-on: ubuntu-latest\n")
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(guard.main(["guard", d]), 1)
-        self.assertIn("x.yml: line 5", out.getvalue())
+        self.assertIn("x.yml: j: runs-on", out.getvalue())
+
+    def test_the_command_fails_when_it_finds_no_workflow(self):
+        with tempfile.TemporaryDirectory() as d:
+            for root in (d, d + "/missing"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(guard.main(["guard", root]), 1, root)
 
     def test_this_repo_has_only_our_runners(self):
-        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        for p in root.glob("*.y*ml"):
+        self.assertTrue(REPO_WORKFLOWS)
+        for p in REPO_WORKFLOWS:
             self.assertEqual(guard.not_self_hosted(p.read_text(encoding="utf-8")), [], p.name)
 
 
