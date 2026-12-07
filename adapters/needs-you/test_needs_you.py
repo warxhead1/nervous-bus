@@ -1197,7 +1197,7 @@ class ChoiceDetectionAndMedia(unittest.TestCase):
     def test_choice_with_decision_id_is_not_blocked(self):
         srv = _FakeHearth()
         self.addCleanup(srv.close)
-        reply = 'Posted choice card.\n\n**Needs you:**\n- Visual style: reply "A" or "B" (dec-card-1)'
+        reply = 'Posted choice card.\n\n**Needs you:**\n- Visual style: reply "A" or "B" [card](hearth://decisions/dec-card-1)'
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": "tok"}):
             out = self._run_hook("s-linked", reply, turn_uuid="turn-2")
         self.assertIsNone(out)
@@ -1377,6 +1377,8 @@ DECISION_BULLETS = [
     "Accept the measured median of 14.5, or add a third act.",
     "Approve config.yaml or keep the current one.",
     "Check `https://example.com/foo` is that right? See `bar`.",
+    "Pick out the color scheme for the header.",
+    "PR #42 needs a ruling on the timeout.",
 ]
 ERRAND_BULLETS = [
     "Reset the GPU driver (reboot or reload the module, needs root, #1424).",
@@ -1409,10 +1411,16 @@ ERRAND_BULLETS = [
     "Do youtube login on the TV.",
 ]
 DECIDED_BULLETS = [
+    "[Horde format](https://hearth.example/?view=decisions&decision=dec-0123abcd)",
+    "Decide the repo home: hearth://decisions/dec-0123abcd",
+    "[Repo home](hearth://decisions/dec-0123abcd)",
+]
+BARE_ID_BULLETS = [
     "dec-0123abcd",
     "Rule on the horde format: dec-0123abcd",
-    "Decide the repo home: hearth://decisions/dec-0123abcd",
+    "See dec-0123abcd and https://example.com/unrelated",
 ]
+VIEWER = "https://hearth.example/?view=decisions&decision="
 
 
 class DecisionShape(unittest.TestCase):
@@ -1475,6 +1483,74 @@ class DecisionHook(unittest.TestCase):
     def test_nothing_passes(self):
         self.assertIsNone(self.run_hook(user("go"), tool_use(), tool_result(),
                                         text("**Needs you:** nothing")))
+
+
+class DecisionLink(unittest.TestCase):
+    setUp = Hook.setUp
+    tearDown = Hook.tearDown
+    run_hook = Hook.run_hook
+    stop = DecisionHook.stop
+    stop_many = DecisionHook.stop_many
+
+    def serve(self, **rows):
+        srv = _FakeHearth()
+        self.addCleanup(srv.close)
+        for did, row in rows.items():
+            srv.decisions[did] = {"decision_id": did, "kind": "choice", "status": "pending", **row}
+        env = mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url, "HEARTH_API_TOKEN": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        # The lookup shares the hook's tight budget, which a busy host can exceed.
+        budget = mock.patch.object(ny, "HOOK_TIMEOUT", 10.0)
+        budget.start()
+        self.addCleanup(budget.stop)
+        return srv
+
+    def test_each_bare_id_bullet_blocks_once_with_the_link_reason(self):
+        for n, bullet in enumerate(BARE_ID_BULLETS):
+            with self.subTest(bullet=bullet):
+                out = self.stop(bullet, uid=f"bare{n}")
+                self.assertEqual(out["decision"], "block")
+                self.assertTrue(out["reason"].startswith(ny.LINK_BLOCK_REASON), out["reason"])
+                self.assertIsNone(self.stop(bullet, uid=f"bare{n}"))
+
+    def test_the_reason_holds_the_line_to_paste(self):
+        self.serve(**{"dec-0123abcd": {"title": "Horde [v2]\nformat", "viewer_url": VIEWER + "dec-0123abcd"}})
+        out = self.stop("dec-0123abcd")
+        self.assertIn(f"\n- [Horde (v2) format]({VIEWER}dec-0123abcd)", out["reason"])
+
+    def test_a_failed_lookup_gives_the_placeholder_form(self):
+        out = self.stop("dec-0123abcd")  # setUp points Hearth at a closed port
+        self.assertIn("\n- [<card title>](<viewer_url of dec-0123abcd>)", out["reason"])
+
+    def test_each_linked_bullet_passes_and_is_dropped_while_pending(self):
+        srv = self.serve(**{"dec-0123abcd": {}})
+        for n, bullet in enumerate(DECIDED_BULLETS):
+            with self.subTest(bullet=bullet):
+                self.assertIsNone(self.stop(bullet, uid=f"linked{n}"))
+                self.assertNotIn("ny-s1", srv.decisions)
+
+    def test_a_viewer_link_to_any_card_id_counts_as_a_decision(self):
+        srv = self.serve(**{"repo-home-7": {}})
+        self.assertIsNone(self.stop(f"Decide the repo home: [Repo home]({VIEWER}repo-home-7)"))
+        self.assertNotIn("ny-s1", srv.decisions)
+
+    def test_a_link_to_another_decision_does_not_carry_the_id(self):
+        out = self.stop(f"dec-0123abc [Other]({VIEWER}dec-0123abcd)")
+        self.assertIn("viewer_url of dec-0123abc>", out["reason"])
+        self.assertNotIn("dec-0123abcd>", out["reason"])
+
+    def test_a_bare_prose_decision_keeps_the_decision_reason(self):
+        out = self.stop_many(BARE_ID_BULLETS[0], DECISION_BULLETS[11])
+        self.assertEqual(out["reason"], ny.DECISION_BLOCK_REASON)
+
+    def test_a_linked_card_does_not_cover_a_prose_decision_beside_it(self):
+        out = self.stop_many(DECIDED_BULLETS[0], DECISION_BULLETS[11])
+        self.assertEqual(out["reason"], ny.DECISION_BLOCK_REASON)
+
+    def test_an_app_link_written_as_markdown_keeps_its_title(self):
+        self.assertEqual(ny.link_item("[Repo home](hearth://decisions/dec-9)"),
+                         "Repo home <hearth://decisions/dec-9>")
 
 
 class UploaderOvertaken(unittest.TestCase):

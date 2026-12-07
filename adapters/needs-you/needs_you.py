@@ -84,6 +84,10 @@ DECISION_ID_RE = re.compile(
     r"(?![A-Za-z0-9_/-])"
 )
 DECISION_LINK_RE = re.compile(r"hearth://decisions/(?!ny-)[^\s<>]+", re.I)
+# A card's viewer_url. Its id need not start with dec- or src-.
+VIEWER_LINK_RE = re.compile(
+    r"https?://[^\s<>()\[\]]*[?&]decision=(?!ny-)([A-Za-z0-9][A-Za-z0-9_.-]*)", re.I)
+_MD_APP_LINK_RE = re.compile(r"\[([^\]\n]*)\]\((hearth://[^\s()<>]+)\)")
 PROSE_PATH_RE = re.compile(r"hearth\s*(?:→|->)", re.I)
 PROSE_PATH_HINT = ("needs-you: name the exact tap path or file a decision; "
                    "project slugs are not screens")
@@ -127,14 +131,22 @@ BLOCK_REASON = (
 CHOICE_BLOCK_REASON = (
     "This Needs-you item asks for a choice, so post it as a choice card with "
     "`hearth-ask post --part ... --part-media PART=<local image path>` "
-    "(hearth-ask uploads local files). Then name the returned decision id in the "
-    "'**Needs you:**' block."
+    "(hearth-ask uploads local files). Then write the card's title in the "
+    "'**Needs you:**' block as a markdown link to its `viewer_url` "
+    "(`hearth-ask get <id>` returns it), never a bare decision id."
 )
 DECISION_BLOCK_REASON = (
     "This Needs-you item asks for a ruling in prose, so the phone queue shows it with "
     "no buttons. Post it with `hearth-ask post` as a card with options and your "
-    "recommendation, or as a question card, then name the returned decision id in the "
-    "'**Needs you:**' block. An action only the user can do stays as plain text."
+    "recommendation, or as a question card. Then write the card's title in the "
+    "'**Needs you:**' block as a markdown link to its `viewer_url` "
+    "(`hearth-ask get <id>` returns it), never a bare id. An action only the user "
+    "can do stays as plain text."
+)
+LINK_BLOCK_REASON = (
+    "This Needs-you item names a decision by id, and a phone terminal cannot open an "
+    "id. In the '**Needs you:**' block write the card's title as a markdown link to "
+    "its `viewer_url` (`hearth-ask get <id>` returns both):"
 )
 
 
@@ -151,6 +163,7 @@ def link_item(item: str) -> str:
     end; a bare decision id (dec-/src-) gets /decisions/{id}. Prose is left alone."""
     if TRAILING_LINK_RE.search(item):
         return item
+    item = _MD_APP_LINK_RE.sub(r"\1 \2", item)  # or moving the URL would leave "[title]()"
     m = INLINE_LINK_RE.search(item)
     if m:
         url = m.group(1).rstrip(".,;:")
@@ -164,8 +177,22 @@ def link_item(item: str) -> str:
 
 
 def has_decision_id(item: str) -> bool:
-    """True when an item names a Hearth decision id (dec-/src- or hearth://decisions/...)."""
-    return bool(DECISION_ID_RE.search(item) or DECISION_LINK_RE.search(item))
+    """True when an item names a Hearth decision: a dec-/src- id, a hearth://decisions/
+    link or a card's viewer link."""
+    return bool(DECISION_ID_RE.search(item) or DECISION_LINK_RE.search(item)
+                or VIEWER_LINK_RE.search(item))
+
+
+def unlinked_ids(item: str) -> list[str]:
+    """The dec-/src- ids a bullet names without a link that carries them."""
+    urls = _URL_RE.findall(item)
+    out: list[str] = []
+    for m in DECISION_ID_RE.finditer(item):
+        ref = m.group(1).rstrip("-_")
+        carried = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])")
+        if ref not in out and not any(carried.search(u) for u in urls):
+            out.append(ref)
+    return out
 
 
 def is_choice_shaped(item: str) -> bool:
@@ -181,7 +208,7 @@ def is_choice_shaped(item: str) -> bool:
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 _URL_RE = re.compile(r"(?:https?|hearth|file)://[^\s<>)\]]+", re.I)
 _DECISION_LEAD_RE = re.compile(
-    r"^\W*(?:decide|ratify|rule\s+on|pick(?!\s+(?:up|out)\b)|choose|"
+    r"^\W*(?:decide|ratify|rule\s+on|pick(?!\s+up\b)|choose|"
     r"tell\s+me\s+whether|should\s+(?:i|we)|whether|which|"
     r"(?:do|does|did|would|will|can|could)\s+(?:you|we)|"
     r"(?:ok|okay)\s+to|confirm\s+(?:that|whether|if))\b",
@@ -192,7 +219,7 @@ _VERDICT_OR_RE = re.compile(
     r"^\W*(?:accept|approve|merge)\b(?:[^.!?\n]|\.(?=\S))*\bor\b", re.I)
 _ASKS_ANSWER_RE = re.compile(
     r"\b(?:(?:say|tell\s+me|let\s+me\s+know)\s+(?:which|whether|if|what)|"
-    r"need\s+(?:a|your)\s+(?:call|ruling|decision|answer|verdict)|"
+    r"needs?\s+(?:a|your)\s+(?:call|ruling|decision|answer|verdict)|"
     r"i\s+recommend)\b",
     re.I,
 )
@@ -223,12 +250,33 @@ def decision_refs(item: str) -> list[str]:
     backticked hyphenated tokens (`growth-gap-adc1d857`). ny- ids are excluded."""
     refs = [m.group(1).rstrip("-_") for m in DECISION_ID_RE.finditer(item)]
     refs += [m.group(0).split("/decisions/", 1)[1].rstrip(".,;:>") for m in DECISION_LINK_RE.finditer(item)]
+    refs += [m.group(1).rstrip(".") for m in VIEWER_LINK_RE.finditer(item)]
     refs += _TICKED_ID_RE.findall(item)
     out: list[str] = []
     for r in refs:
         if r and not r.startswith("ny-") and r not in out:
             out.append(r)
     return out
+
+
+def lookup_decision(client, ref: str) -> dict | None:
+    """The decision Hearth holds under ref; None when it cannot say."""
+    st, body = client.get(f"/api/decisions/{urllib.parse.quote(ref, safe='')}")
+    return body if st == 200 and isinstance(body, dict) else None
+
+
+def link_reason(refs: list[str], client) -> str:
+    """The link block reason, with the line to paste for each bare id."""
+    lines = []
+    for ref in refs[:POINTER_LOOKUPS]:
+        row = lookup_decision(client, ref) or {}
+        title = " ".join(str(row.get("title") or "").replace("[", "(").replace("]", ")").split())
+        url = str(row.get("viewer_url") or "")
+        if title and url.startswith(("https://", "http://")):
+            lines.append(f"- [{title}]({url})")
+        else:
+            lines.append(f"- [<card title>](<viewer_url of {ref}>)")
+    return "\n".join([LINK_BLOCK_REASON, *lines])
 
 
 def drop_pointer_items(items: list[str], client) -> list[str]:
@@ -246,8 +294,7 @@ def drop_pointer_items(items: list[str], client) -> list[str]:
         for r in refs:
             if r in pending or len(pending) >= POINTER_LOOKUPS:
                 continue
-            st, body = client.get(f"/api/decisions/{urllib.parse.quote(r, safe='')}")
-            pending[r] = bool(st == 200 and isinstance(body, dict) and body.get("status") == "pending")
+            pending[r] = (lookup_decision(client, r) or {}).get("status") == "pending"
         if not all(pending.get(r) for r in refs):
             kept.append(item)
     return kept
@@ -411,6 +458,12 @@ def prose_path_hint(session_id: str, items: list[str]) -> None:
 
 def extract(reply: str) -> list[str] | None:
     """Items from the LAST 'Needs you' block; [] for 'nothing'; None if absent."""
+    items = bullets(reply)
+    return None if items is None else [link_item(i) for i in items]
+
+
+def bullets(reply: str) -> list[str] | None:
+    """The block's items as written, before link_item adds links of its own."""
     lines = unstretch(reply).splitlines()
     start = None
     for i, line in enumerate(lines):
@@ -428,7 +481,7 @@ def extract(reply: str) -> list[str] | None:
             items.append(m.group(1).strip())
         elif line.strip():
             break
-    return [link_item(i) for i in items if not NOTHING_RE.match(i)]
+    return [i for i in items if not NOTHING_RE.match(i)]
 
 
 CACHE_TAIL_BYTES = 1 << 20
@@ -1140,6 +1193,11 @@ def turn_end(data: dict, session_id: str, transcript: str) -> dict | None:
             log("block_choice" if choice else "block_decision", data, tail=reply[-160:])
             return {"decision": "block",
                     "reason": CHOICE_BLOCK_REASON if choice else DECISION_BLOCK_REASON}
+    refs = list(dict.fromkeys(r for i in bullets(reply) or [] for r in unlinked_ids(i)))
+    if refs and not already_blocked(session_id, turn_id or reply[-200:]):
+        log("block_link", data, tail=reply[-160:])
+        client = _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT)
+        return {"decision": "block", "reason": link_reason(refs, client)}
     if items:
         items = drop_pointer_items(items, _HearthClient(timeout=HOOK_TIMEOUT, total_budget=HOOK_TIMEOUT))
         if not items:
