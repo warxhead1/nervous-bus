@@ -80,56 +80,52 @@ def test_post_tool_use_cues_fire_on_traps_and_stay_quiet_on_clean_output():
 SPAWNING = ("subprocess", "socket", "ssl", "urllib.request", "http", "asyncio", "multiprocessing", "threading")
 CUE = ROOT / "evidence-before-done" / "hooks" / "cue"
 SIZES = (16384, 65536, 262144)  # MAX_CHARS is 65536: the last size is four times past the cut
-CPU_OVER_WORK = 3  # main() CPU over its inherent work, see the PR for the measurements
+CPU_OVER_WORK = 3   # main() CPU over its inherent work, see the PR for the measurements
+LOAD_OVER_WORK = 3  # module body CPU over the inherent work of the smallest payload
 
 # Runs the cue in a fresh interpreter started with -S -I (no site preloads), cold, as the
-# harness does on every call. Audit events record file opens, directory scans, process
-# starts and sockets during module load, and imports too during the first main() call.
+# harness does on every call. Audit events record imports, file opens, directory scans,
+# process starts and sockets during module load and during every main() call.
 PROBE = r"""
 import sys
 before = set(sys.modules)
-import json, io, time, os, re, sysconfig
+import json, io, time, os, re
 cue_path, sizes = sys.argv[1], json.loads(sys.argv[2])
+CUES = os.path.join(os.path.dirname(cue_path), "cues.json")
+STDLIB = (os.path.dirname(os.__file__), os.path.join(sys.base_prefix, "lib", "python%d%d.zip" % sys.version_info[:2]))
+KINDS = {"open": "open", "os.listdir": "scan", "os.scandir": "scan", "os.system": "spawn", "os.exec": "spawn",
+         "os.fork": "spawn", "os.forkpty": "spawn", "os.spawn": "spawn", "os.posix_spawn": "spawn",
+         "subprocess.Popen": "spawn", "socket.connect": "spawn", "socket.getaddrinfo": "spawn"}
+watching, events, imports = [False], set(), set()
+cues_opens = [0]
 
 
-class Forbidden(BaseException):      # the cue's `except Exception` cannot swallow this
-    pass
-
-
-events = []
-
-
-def sleep(*a, **k):
-    events.append(["forbidden", "time.sleep"])
-    raise Forbidden()
+def sleep(*a, **k):                  # records and returns: nothing the cue catches can hide it
+    if watching[0]:
+        events.add(("sleep", "time.sleep"))
 
 
 time.sleep = sleep
-WATCH = {"open", "os.listdir", "os.scandir", "os.system", "os.exec", "os.fork", "os.posix_spawn",
-         "subprocess.Popen", "socket.connect", "socket.getaddrinfo"}
-STDLIB = (sysconfig.get_path("stdlib"), os.path.join(sys.base_prefix, "lib", "python%d%d.zip" % sys.version_info[:2]))
-phase = [None]
 
 
 def hook(ev, args):
-    if phase[0] is None or not (ev in WATCH or (ev == "import" and phase[0] == "main")):
+    if not watching[0]:
         return
     arg = str(args[0]) if args else ""
-    if ev in ("open", "os.listdir", "os.scandir") and arg.startswith(STDLIB):
-        return                       # the import system reading the standard library
-    events.append([ev, arg])
+    if ev == "import":
+        imports.add(arg)
+    elif ev in KINDS and not (KINDS[ev] in ("open", "scan") and arg.startswith(STDLIB)):
+        if ev == "open" and arg == CUES:
+            cues_opens[0] += 1
+        else:
+            events.add((KINDS[ev], ev + " " + arg))
 
 
-sys.addaudithook(hook)
-source = open(cue_path).read()
-code = compile(source, cue_path, "exec")
-ns = {"__name__": "cue_probe", "__file__": cue_path}
-phase[0] = "load"
-try:
-    exec(code, ns)
-except Forbidden:
-    pass
-phase[0] = None
+def timed(fn):
+    re.purge()                       # a cold call compiles its patterns; both sides pay it
+    t = time.process_time()
+    out = fn()
+    return time.process_time() - t, out
 
 
 def payload(n):
@@ -138,139 +134,199 @@ def payload(n):
                        "tool_input": {"command": "pytest"}, "tool_response": {"stdout": text}})
 
 
-def inherent(p, patterns):
+with open(cue_path) as f:
+    code = compile(f.read(), cue_path, "exec")
+with open(CUES) as f:
+    patterns = [c["pattern"] for c in json.load(f) if c.get("event") == "PostToolUse"]
+
+
+def inherent(p):
     "The work no cue can avoid: parse the event, then search its text with every pattern."
     text = json.loads(p)["tool_response"]["stdout"][:65536]
     for pattern in patterns:
         re.search(pattern, text, re.I)
 
 
-try:
-    with open(os.path.join(os.path.dirname(cue_path), "cues.json")) as f:
-        patterns = [c["pattern"] for c in json.load(f) if c.get("event") == "PostToolUse"]
-except OSError:
-    patterns = []
+sys.addaudithook(hook)
+
+
+def load_module():
+    ns = {"__name__": "cue_probe", "__file__": cue_path}
+    exec(code, ns)
+    return ns
+
+
+# The first load is the audited one. Later loads find their imports cached, so the best
+# of them is the CPU of the module body itself.
+watching[0] = True
+ns = load_module()
+watching[0] = False
+if cues_opens[0]:
+    events.add(("open", "cues.json opened while loading"))
+load = min(timed(load_module)[0] for _ in range(15))
 cpu, work, codes, said = {}, {}, set(), ""
 for n in sizes:
     p = payload(n)
     for rep in range(15):
         sys.stdin, sys.stdout = io.StringIO(p), io.StringIO()
-        phase[0] = "main" if rep == 0 and n == sizes[0] else None
-        t = time.process_time()
-        try:
-            codes.add(ns["main"]())
-        except Forbidden:
-            codes.add("forbidden")
-        d = time.process_time() - t
-        phase[0] = None
+        cues_opens[0] = 0
+        watching[0] = True
+        d, rc = timed(ns["main"])
+        watching[0] = False
+        if cues_opens[0] > 1:
+            events.add(("open", "cues.json opened %d times in one call" % cues_opens[0]))
+        codes.add(str(rc))
         said = said or sys.stdout.getvalue()
         cpu[str(n)] = min(d, cpu.get(str(n), d))
-        t = time.process_time()
-        for cue_patterns in [patterns]:
-            re.purge()               # a cold call compiles its patterns
-            inherent(p, cue_patterns)
-        d = time.process_time() - t
+        d = timed(lambda: inherent(p))[0]
         work[str(n)] = min(d, work.get(str(n), d))
 sys.stdin, sys.stdout = sys.__stdin__, sys.__stdout__
-print(json.dumps({"new": sorted(set(sys.modules) - before), "events": events, "cpu": cpu, "work": work,
-                  "codes": sorted(map(str, codes)), "said": said}))
+imports |= set(sys.modules) - before
+print(json.dumps({"imports": sorted(imports), "events": sorted(events), "load": load, "cpu": cpu,
+                  "work": work, "codes": sorted(codes), "said": said}))
 """
 
-STUB = "import json, os, re, sys\nfrom pathlib import Path\ndef main():\n    return 0\n"
+# The imports and the kind of work a cue is allowed: whatever this loads is free.
+STUB = """import json, os, re, sys
+from pathlib import Path
+def main():
+    json.load(sys.stdin)
+    for cue in json.loads(Path(__file__).with_name("cues.json").read_text()):
+        re.search(cue["pattern"], "x", re.I)
+    print(json.dumps({}))
+    return 0
+"""
 
 
-def probe(cue=CUE, sizes=SIZES):
+def probe(cue=CUE):
     env = {k: v for k, v in os.environ.items() if k != "STEERING_CUES_DISABLE"}
-    out = subprocess.run([sys.executable, "-S", "-I", "-c", PROBE, str(cue), json.dumps(list(sizes))],
+    out = subprocess.run([sys.executable, "-S", "-I", "-c", PROBE, str(cue), json.dumps(list(SIZES))],
                          capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 
 
-def spawning(modules):
-    return sorted(m for m in modules if any(m == s or m.startswith(s + ".") for s in SPAWNING))
+def is_spawning(module):
+    return any(module == s or module.startswith(s + ".") for s in SPAWNING)
 
 
 @functools.lru_cache(maxsize=None)
 def baseline_modules():
-    """What the probe plus a cue's own json/os/re/sys/pathlib imports load."""
+    """What the probe plus the stub's imports and work load."""
     with tempfile.TemporaryDirectory() as d:
         stub = Path(d) / "cue"
         stub.write_text(STUB)
-        loaded = frozenset(probe(stub, SIZES)["new"])
-    assert not spawning(loaded), spawning(loaded)
+        (Path(d) / "cues.json").write_text((CUE.parent / "cues.json").read_text())
+        loaded = frozenset(probe(stub)["imports"])
+    assert not [m for m in loaded if is_spawning(m)], sorted(loaded)
     return loaded
 
 
-def planted(tmp_path, old, new):
-    """A copy of the cue with one deliberate fault, next to its cue file."""
-    src = CUE.read_text()
-    assert old in src, old
-    d = tmp_path / "hook"
-    d.mkdir()
-    (d / "cue").write_text(src.replace(old, new, 1))
-    (d / "cues.json").write_text((CUE.parent / "cues.json").read_text())
-    return d / "cue"
+def extra_imports(result):
+    return sorted(set(result["imports"]) - baseline_modules())
+
+
+def is_foreign(module):
+    return module.split(".")[0] not in sys.stdlib_module_names
+
+
+def seen(kind):
+    return lambda r: [detail for k, detail in r["events"] if k == kind]
+
+
+def times_over(r, small, big, limit):
+    a, b = r["cpu"][str(small)], r["cpu"][str(big)]
+    return f"{b:.5f}s at {big} chars vs {a:.5f}s at {small}" if b > limit * a else None
+
+
+def busy_main(r):
+    return [f"{r['cpu'][str(n)] / r['work'][str(n)]:.1f}x its work at {n} chars"
+            for n in SIZES if r["cpu"][str(n)] > CPU_OVER_WORK * r["work"][str(n)]]
+
+
+def busy_load(r):
+    work = r["work"][str(SIZES[0])]
+    return f"{r['load'] / work:.1f}x the smallest work" if r["load"] > LOAD_OVER_WORK * work else None
+
+
+# Why a cue path is not cheap, one entry per rule. CPU rules use the best of 15 runs, so
+# host load does not move them.
+RULES = {
+    "returns": lambda r: r["codes"] != ["0"] and f"main() returned {r['codes']}",
+    "fires": lambda r: "[evidence-before-done]" not in r["said"] and "the cue did not fire",
+    "sleep": seen("sleep"),
+    "spawn": seen("spawn"),
+    "scan": seen("scan"),
+    "open": seen("open"),
+    "spawning-import": lambda r: [m for m in extra_imports(r) if is_spawning(m)],
+    "foreign-import": lambda r: [m for m in extra_imports(r) if is_foreign(m)],
+    "stdlib-import": lambda r: [m for m in extra_imports(r) if not is_spawning(m) and not is_foreign(m)],
+    "load-cpu": busy_load,
+    "main-cpu": busy_main,
+    # Text past MAX_CHARS is dropped, so four times the payload must cost about the same.
+    "past-cut": lambda r: times_over(r, SIZES[1], SIZES[2], 2),
+    # Below the cut, cost may grow at most twice as fast as the payload.
+    "growth": lambda r: times_over(r, SIZES[0], SIZES[1], 2 * SIZES[1] / SIZES[0]),
+}
 
 
 def verdict(result):
-    """Why a cue path is not cheap, or an empty list."""
-    problems = []
-    if result["codes"] != ["0"]:
-        problems.append(f"main() did not return 0: {result['codes']}")
-    if "[evidence-before-done]" not in result["said"]:
-        problems.append("the cue did not fire, so the measured path is not the real one")
-    for ev, arg in result["events"]:
-        if ev == "open" and Path(arg).name == "cues.json":
-            continue
-        problems.append(f"{ev} {arg}")
-    new = set(result["new"]) - baseline_modules()
-    if spawning(new):
-        problems.append(f"imports {spawning(new)}")
-    foreign = {m.split(".")[0] for m in new} - set(sys.stdlib_module_names)
-    if foreign:
-        problems.append(f"non-stdlib imports {sorted(foreign)}")
-    small, cut, past = (result["cpu"][str(n)] for n in SIZES)
-    # Text past MAX_CHARS is dropped, so four times the payload must cost about the same;
-    # below the cut, cost may grow at most twice as fast as the payload (a regex gone
-    # quadratic grows far faster). CPU time of the best of 15 runs, so host load does not move it.
-    if past > 2 * cut:
-        problems.append(f"cost grows past MAX_CHARS: {past:.5f}s vs {cut:.5f}s")
-    if cut > 2 * (SIZES[1] / SIZES[0]) * small:
-        problems.append(f"cost grows faster than twice linear: {cut:.5f}s vs {small:.5f}s")
-    for n in SIZES:
-        got, inherent = result["cpu"][str(n)], result["work"][str(n)]
-        if got > CPU_OVER_WORK * inherent:
-            problems.append(f"main() burns {got / inherent:.1f}x the CPU its work needs at {n} chars")
-    return problems
+    found = {name: rule(result) for name, rule in RULES.items()}
+    return {name: why for name, why in found.items() if why}
 
 
 def test_post_tool_use_cue_path_stays_cheap_by_construction():
-    assert verdict(probe()) == []
+    assert verdict(probe()) == {}
 
 
-IN_MAIN = "        cues = json.loads("
-IN_SEARCH = "                if re.search("
-AT_TOP = "MAX_CHARS = 65536\n"
+# The fault space is WHERE a fault sits times WHAT it does. Each cell is planted into a
+# copy of the real cue and must be reported by its own rule.
+WHERE = {  # (the line of the cue to plant after, indent and guard of the planted statement)
+    "top": ("MAX_CHARS = 65536\n", ""),
+    "main": ("def main():\n", "    "),
+    "gated": ("[:MAX_CHARS]\n        for cue in cues:\n", "            if len(any_text) > 20000: "),
+}
+WHAT = {  # (one statement, the rule that must report it)
+    "burn": ("sum(range(3_000_000))", "main-cpu"),
+    "sleep": ("__import__('time').sleep(0.01)", "sleep"),
+    "spawn": ("os.system('true')", "spawn"),
+    "scan": ("list(os.scandir('.'))", "scan"),
+    "open": ("open(__file__).read()", "open"),
+    "stdlib-import": ("__import__('decimal')", "stdlib-import"),
+    "spawning-import": ("__import__('threading')", "spawning-import"),
+    "foreign-import": ("sys.path.insert(0, os.path.dirname(__file__)); __import__('fixture_dep')", "foreign-import"),
+}
+CELLS = {f"{where}-{what}": (*WHERE[where], stmt, "load-cpu" if (where, what) == ("top", "burn") else rule)
+         for where in WHERE for what, (stmt, rule) in WHAT.items()}
+# Faults that are not a statement added somewhere: the rules about what the cue does.
+OTHERS = {
+    "wrong-exit": ("def main():\n", "    ", "return 1", "returns"),
+    "early-return": ("def main():\n", "    ", "return 0", "fires"),
+    "no-cut": ("MAX_CHARS = 65536\n", "", "MAX_CHARS = 10**9", "past-cut"),
+    "quadratic": ("[:MAX_CHARS]\n", "        ", "[any_text[:i] for i in range(0, len(any_text), 4)]", "growth"),
+    "cues-read-twice": ("def main():\n", "    ", "Path(__file__).with_name('cues.json').read_text()", "open"),
+}
+FAULTS = {**CELLS, **OTHERS}
 
 
-@pytest.mark.parametrize("old, new, expect", [
-    (IN_MAIN, "        __import__('threading')\n" + IN_MAIN, "threading"),
-    (IN_MAIN, "        __import__('http.client')\n" + IN_MAIN, "http"),
-    (IN_MAIN, "        __import__('urllib.request')\n" + IN_MAIN, "urllib.request"),
-    (IN_MAIN, "        __import__('subprocess').run(['true'])\n" + IN_MAIN, "subprocess"),
-    (IN_MAIN, "        list(os.scandir('.'))\n" + IN_MAIN, "os.scandir"),
-    (IN_MAIN, "        open(__file__).read()\n" + IN_MAIN, "open"),
-    (IN_MAIN, "        __import__('time').sleep(0.01)\n" + IN_MAIN, "time.sleep"),
-    (IN_SEARCH, "                __import__('time').sleep(1.0)\n" + IN_SEARCH, "time.sleep"),
-    (IN_MAIN, "        sum(range(3_000_000))\n" + IN_MAIN, "burns"),
-    (AT_TOP, AT_TOP + "os.system('true')\n", "os.system"),
-    (AT_TOP, AT_TOP + "list(os.scandir('.'))\n", "os.scandir"),
-    (AT_TOP, AT_TOP + "open(__file__).read()\n", "open"),
-    ("def main():\n", "def main():\n    return 0\n", "did not fire"),
-    (AT_TOP, "MAX_CHARS = 10**9\n", "MAX_CHARS"),
-], ids=["lazy-threading", "lazy-http", "lazy-urllib-request", "spawn", "scandir", "extra-open", "sleep",
-        "swallowed-sleep", "constant-burn", "top-system", "top-scandir", "top-open", "early-return", "no-cut"])
-def test_a_planted_slow_path_fails_the_cheapness_check(tmp_path, old, new, expect):
-    problems = verdict(probe(planted(tmp_path, old, new)))
-    assert any(expect in p for p in problems), (expect, problems)
+def planted(tmp_path, after, lead, stmt):
+    """A copy of the cue with one deliberate fault, next to its cue file."""
+    src = CUE.read_text()
+    assert src.count(after) == 1, after
+    (tmp_path / "cue").write_text(src.replace(after, after + lead + stmt + "\n", 1))
+    (tmp_path / "cues.json").write_text((CUE.parent / "cues.json").read_text())
+    (tmp_path / "fixture_dep.py").write_text("")
+    return tmp_path / "cue"
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_a_planted_fault_is_reported_by_its_rule(tmp_path, fault):
+    after, lead, stmt, rule = FAULTS[fault]
+    problems = verdict(probe(planted(tmp_path, after, lead, stmt)))
+    assert rule in problems, (rule, problems)
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_every_rule_has_a_planted_fault_that_needs_it(rule):
+    """So that deleting any rule turns at least one planted fault red."""
+    assert [name for name, fault in FAULTS.items() if fault[3] == rule]
