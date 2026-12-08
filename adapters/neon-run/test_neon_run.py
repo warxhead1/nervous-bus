@@ -342,6 +342,7 @@ def test_wait_done_succeeded_and_reads_git_metadata(tmp_path: Path) -> None:
         "sha": sha,
         "files": ["adapters/neon-run/neon_run.py"],
         "body": "Shipped the feature and opened PR.",
+        "released": False,
     }
     calls = _read_calls(log_path)
     assert calls[0][calls[0].index("--run") + 1] == "run_done_1"
@@ -382,6 +383,7 @@ def test_wait_done_failed_exits_1(tmp_path: Path) -> None:
         "sha": "deadbeef",
         "files": ["foo.py"],
         "body": "Tests failed on lint gate.",
+        "released": False,
     }
 
 
@@ -552,6 +554,223 @@ def test_status_uses_peek_without_consuming(tmp_path: Path) -> None:
     assert "--peek" in calls[1]
     assert "--wait" not in calls[1]
     assert calls[1][calls[1].index("--run") + 1] == "run_s_1"
+
+
+def _done_responses(run_id: str, terminal: str) -> dict[str, Any]:
+    return {
+        "orchestration check": {
+            "ok": True,
+            "result": {
+                "messages": [
+                    {
+                        "id": "msg_done",
+                        "run_id": run_id,
+                        "type": "worker_done",
+                        "body": "Done.",
+                        "payload": {"outcome": "succeeded", "branch": "neon-b", "sha": "abc123"},
+                    }
+                ]
+            },
+        },
+        "orchestration worker-list": {
+            "ok": True,
+            "result": {"workers": [{"dispatchId": "ctx_r", "state": "succeeded", "terminal": terminal}]},
+        },
+    }
+
+
+def _close_calls(log_path: Path) -> list[list[str]]:
+    return [c for c in _read_calls(log_path) if c[:2] == ["terminal", "close"]]
+
+
+def test_wait_done_closes_the_worker_terminal(tmp_path: Path) -> None:
+    responses = _done_responses("run_rel_1", "term_rel_1")
+    responses["terminal close"] = {"ok": True, "result": {"closed": True}}
+    _, log_path, env = _write_fake_orca(tmp_path, responses)
+
+    proc = _run_cli(["wait", "run_rel_1"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["released"] is True
+    assert _close_calls(log_path) == [["terminal", "close", "--terminal", "term_rel_1", "--json"]]
+
+
+def test_wait_done_keep_worker_leaves_the_terminal_open(tmp_path: Path) -> None:
+    responses = _done_responses("run_rel_2", "term_rel_2")
+    responses["terminal close"] = {"ok": True, "result": {"closed": True}}
+    _, log_path, env = _write_fake_orca(tmp_path, responses)
+
+    proc = _run_cli(["wait", "run_rel_2", "--keep-worker"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["released"] is False
+    assert _close_calls(log_path) == []
+
+
+def test_wait_done_still_reports_done_when_the_close_fails(tmp_path: Path) -> None:
+    responses = _done_responses("run_rel_3", "term_rel_3")
+    responses["terminal close"] = {"ok": False, "error": {"code": "not_found", "message": "terminal is gone"}}
+    _, _, env = _write_fake_orca(tmp_path, responses)
+
+    proc = _run_cli(["wait", "run_rel_3"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["state"] == "done"
+    assert data["sha"] == "abc123"
+    assert data["released"] is False
+
+
+def test_wait_escalation_names_the_quota_reset(tmp_path: Path) -> None:
+    _, _, env = _write_fake_orca(
+        tmp_path,
+        {
+            "orchestration check": {
+                "ok": True,
+                "result": {
+                    "messages": [
+                        {
+                            "id": "msg_esc_q",
+                            "run_id": "run_esc_q",
+                            "type": "escalation",
+                            "body": "Worker ended its turn on an error.\nIndividual quota reached. Resets in 125h34m43s.",
+                        }
+                    ]
+                },
+            }
+        },
+    )
+
+    proc = _run_cli(["wait", "run_esc_q"], env)
+
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["quotaResetsIn"] == "125h34m43s"
+
+
+def _pushed_worktree(tmp_path: Path) -> Path:
+    wt = tmp_path / "wt-release"
+    _init_git_worktree(wt, branch="neon-release")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=wt, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "neon-release"], cwd=wt, check=True)
+    return wt
+
+
+def _release_responses(wt: Path, terminal: str = "term_gone") -> dict[str, Any]:
+    return {
+        "orchestration worker-list": {
+            "ok": True,
+            "result": {
+                "workers": [
+                    {"dispatchId": "ctx_x", "state": "running", "terminal": terminal, "workspace": f"repo-id::{wt}"}
+                ]
+            },
+        },
+        "terminal close": {"ok": True, "result": {"closed": True}},
+    }
+
+
+def test_release_closes_a_worker_whose_work_is_pushed(tmp_path: Path) -> None:
+    wt = _pushed_worktree(tmp_path)
+    _, log_path, env = _write_fake_orca(tmp_path, _release_responses(wt))
+
+    proc = _run_cli(["release", "run_x"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert (data["clean"], data["pushed"], data["closed"]) == (True, True, True)
+    assert _close_calls(log_path) == [["terminal", "close", "--terminal", "term_gone", "--json"]]
+
+
+def test_release_refuses_a_dirty_worktree(tmp_path: Path) -> None:
+    wt = _pushed_worktree(tmp_path)
+    (wt / "file.txt").write_text("edited and not committed\n", encoding="utf-8")
+    _, log_path, env = _write_fake_orca(tmp_path, _release_responses(wt))
+
+    proc = _run_cli(["release", "run_x"], env)
+
+    assert proc.returncode == 1
+    data = json.loads(proc.stdout)
+    assert (data["clean"], data["closed"]) == (False, False)
+    assert data["reason"]
+    assert _close_calls(log_path) == []
+
+
+def test_release_refuses_a_commit_that_is_on_no_remote(tmp_path: Path) -> None:
+    wt = _pushed_worktree(tmp_path)
+    (wt / "file.txt").write_text("a second commit\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-q", "-am", "local only"], cwd=wt, check=True)
+    _, log_path, env = _write_fake_orca(tmp_path, _release_responses(wt))
+
+    proc = _run_cli(["release", "run_x"], env)
+
+    assert proc.returncode == 1
+    data = json.loads(proc.stdout)
+    assert (data["clean"], data["pushed"], data["closed"]) == (True, False, False)
+    assert _close_calls(log_path) == []
+
+
+def test_release_unsaved_closes_a_dirty_worktree(tmp_path: Path) -> None:
+    wt = _pushed_worktree(tmp_path)
+    (wt / "file.txt").write_text("edited and not committed\n", encoding="utf-8")
+    _, log_path, env = _write_fake_orca(tmp_path, _release_responses(wt))
+
+    proc = _run_cli(["release", "run_x", "--unsaved"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["closed"] is True
+    assert len(_close_calls(log_path)) == 1
+    assert (wt / "file.txt").read_text(encoding="utf-8") == "edited and not committed\n"
+
+
+def test_status_reports_a_worker_stalled_on_quota(tmp_path: Path) -> None:
+    _, _, env = _write_fake_orca(
+        tmp_path,
+        {
+            "orchestration worker-list": {
+                "ok": True,
+                "result": {"workers": [{"dispatchId": "ctx_q", "state": "running", "terminal": "term_q"}]},
+            },
+            "orchestration check": {"ok": True, "result": {"messages": []}},
+            "terminal read": {
+                "ok": True,
+                "result": {
+                    "terminal": {
+                        "handle": "term_q",
+                        "tail": ["  Ran (git push)", "Individual quota reached. Please upgrade.", "Resets in 3h 5m 2s.", ""],
+                    }
+                },
+            },
+        },
+    )
+
+    proc = _run_cli(["status", "run_q"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["state"] == "stalled_quota"
+    assert data["quotaResetsIn"] == "3h5m2s"
+
+
+def test_status_keeps_the_worker_state_when_the_screen_shows_no_quota_message(tmp_path: Path) -> None:
+    _, _, env = _write_fake_orca(
+        tmp_path,
+        {
+            "orchestration worker-list": {
+                "ok": True,
+                "result": {"workers": [{"dispatchId": "ctx_q", "state": "running", "terminal": "term_q"}]},
+            },
+            "orchestration check": {"ok": True, "result": {"messages": []}},
+            "terminal read": {"ok": True, "result": {"terminal": {"tail": ["Running the tests."]}}},
+        },
+    )
+
+    proc = _run_cli(["status", "run_q"], env)
+
+    data = json.loads(proc.stdout)
+    assert data["state"] == "running"
+    assert "quotaResetsIn" not in data
 
 
 def test_orca_unreachable_exits_3(tmp_path: Path) -> None:

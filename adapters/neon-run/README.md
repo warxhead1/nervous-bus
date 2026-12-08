@@ -4,9 +4,10 @@ Blocking-free CLI so any orchestrator (Claude Code workflows, Codex, cron, or a 
 
 ```sh
 neon-run start --repo <path> --spec <file> [--base origin/main] [--name N] [--model gemini-4-neon-medium] [--agent antigravity] [--objective TEXT]
-neon-run wait <run> [--timeout 9m]
+neon-run wait <run> [--timeout 9m] [--keep-worker]
 neon-run reply <run> --text TEXT
 neon-run status <run>
+neon-run release <run> [--unsaved]
 ```
 
 Every command emits one JSON object on stdout and writes diagnostics to stderr. Each command reads `ORCA_CLI_COMMAND` (default `orca`).
@@ -15,8 +16,8 @@ Every command emits one JSON object on stdout and writes diagnostics to stderr. 
 
 | Code | Meaning |
 |---|---|
-| `0` | Success (`start`, `reply`, `status`, `wait` returning `done` with `outcome: "succeeded"`, `pending`, or `question`) |
-| `1` | Negative result (`wait` returning `done` with `outcome: "failed"` or `escalation`; missing worker/run) |
+| `0` | Success (`start`, `reply`, `status`, `release` that closed the terminal, `wait` returning `done` with `outcome: "succeeded"`, `pending`, or `question`) |
+| `1` | Negative result (`wait` returning `done` with `outcome: "failed"` or `escalation`; `release` that left the terminal open; missing worker/run) |
 | `2` | Usage error (bad flags, invalid timeout, missing spec file, repo not registered in Orca) |
 | `3` | Orca unreachable (CLI missing, daemon not reachable, non-JSON response) |
 
@@ -44,10 +45,12 @@ Only messages belonging to `<run>` are consumed. Output is one of:
 
 ```json
 {"state": "pending"}
-{"state": "done", "outcome": "succeeded", "branch": "neon-task", "sha": "abc1234", "files": ["a.py"], "body": "..."}
+{"state": "done", "outcome": "succeeded", "branch": "neon-task", "sha": "abc1234", "files": ["a.py"], "body": "...", "released": true}
 {"state": "question", "id": "msg_123", "body": "Which base branch?"}
 {"state": "escalation", "body": "Blocked: missing dependency"}
 ```
+
+On `done`, `wait` closes the worker's terminal so the agent process ends. The worktree and branch stay. `released` says whether the close worked. Pass `--keep-worker` to send the same worker another task. An `escalation` whose body carries a plan quota message also has `quotaResetsIn`, for example `"125h34m43s"`.
 
 ### `reply`
 
@@ -61,7 +64,17 @@ Output:
 
 ### `status`
 
-Reads `worker-list --run <run>` and `check --run <run> --peek --full` so the caller can inspect worker liveness and unread messages without consuming mail.
+Reads `worker-list --run <run>` and `check --run <run> --peek --full` so the caller can inspect worker liveness and unread messages without consuming mail. When a live worker's screen shows a plan quota message, `state` is `stalled_quota` and `quotaResetsIn` holds the delay the message names.
+
+### `release`
+
+Closes the terminal of a worker that will not report, for example one stalled on quota after its last push. It first checks the worktree: no uncommitted change, and `HEAD` on a remote branch. If either check fails it closes nothing and exits `1`. `--unsaved` closes anyway. No file is touched in either case.
+
+Output:
+
+```json
+{"run": "run_abc123", "terminal": "term_789", "worktree": "/path/to/worktree", "clean": true, "pushed": true, "closed": true, "reason": ""}
+```
 
 ## Using with a Claude Code workflow
 
