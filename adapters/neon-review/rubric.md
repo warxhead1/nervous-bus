@@ -36,6 +36,12 @@ You review one branch against its base. Assume the author is competent and the t
 **Hollow passes**
 - A check that passes because the thing it measures was absent: zero items, a dead party, an empty list, a skipped stage reported as ok, a time-cap fallback.
 - Ask what must still be true when the check passes, and verify it holds.
+- A check that reads a result after a later stage sorts it, drops repeats or clamps it. A fault in the earlier stage is gone by then. Check the stage itself.
+
+**Tests that never cross a seam**
+- A consumer tested only on inputs that the test builds from the consumer's own constants. Ask whether one test runs the real producer's output (a loaded table, a parsed file, a compiled artifact) through the consumer. An index, an order or a unit that the two sides hold differently passes every test on one side.
+- A pin of an order or an id that reads the source text instead of the producer's result.
+- Plant one fault at the seam: swap two rows or two constants, and see a named test fail.
 
 **Over-wide claims**
 - A bound proven on one path and claimed for all ("never", "any", "impossible"). Find the path it does not cover.
