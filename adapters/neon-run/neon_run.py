@@ -286,6 +286,74 @@ def _extract_messages(result: dict[str, Any], run_id: str) -> list[dict[str, Any
     return out
 
 
+_QUOTA_RE = re.compile(r"quota reached.*?resets in\s+((?:\d+\s*[dhms]\s*)+)", re.IGNORECASE | re.DOTALL)
+
+
+def _quota_reset(text: str) -> str:
+    """Return the reset delay a quota message names, or "" when the text holds none."""
+    match = _QUOTA_RE.search(text)
+    return re.sub(r"\s+", "", match.group(1)) if match else ""
+
+
+def _primary_worker(run_id: str) -> dict[str, Any] | None:
+    wl = run_orca(["orchestration", "worker-list", "--run", run_id, "--json"])
+    workers = wl.get("workers")
+    return _pick_primary_worker(workers) if isinstance(workers, list) else None
+
+
+def _close_terminal(terminal: str) -> str:
+    """Close one worker terminal. Returns "" on success, else the reason it stayed open."""
+    if not terminal:
+        return "the worker has no terminal handle"
+    try:
+        run_orca(["terminal", "close", "--terminal", terminal, "--json"])
+    except (OrcaUnreachableError, OrcaCommandError) as exc:
+        return str(exc)
+    return ""
+
+
+def _release_worker(run_id: str) -> bool:
+    """Close the run's worker terminal. The worktree and branch stay."""
+    try:
+        worker = _primary_worker(run_id)
+    except (OrcaUnreachableError, OrcaCommandError):
+        return False
+    return _close_terminal(str((worker or {}).get("terminal") or "")) == ""
+
+
+def _worktree_saved(worktree: str) -> tuple[bool, bool]:
+    """Return (clean, pushed): no uncommitted change, and HEAD is on a remote branch."""
+    if not worktree or not Path(worktree).is_dir():
+        return False, False
+
+    def git(*args: str) -> str | None:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", worktree, *args], capture_output=True, text=True, timeout=20, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return proc.stdout if proc.returncode == 0 else None
+
+    status = git("status", "--porcelain")
+    remotes = git("branch", "-r", "--contains", "HEAD")
+    return status is not None and not status.strip(), bool(remotes and remotes.strip())
+
+
+def _terminal_screen(terminal: str) -> str:
+    if not terminal:
+        return ""
+    try:
+        res = run_orca(["terminal", "read", "--terminal", terminal, "--screen", "--limit", "60", "--json"])
+    except (OrcaUnreachableError, OrcaCommandError):
+        return ""
+    term = res.get("terminal") if isinstance(res.get("terminal"), dict) else res
+    tail = term.get("tail")
+    if isinstance(tail, list):
+        return "\n".join(str(line) for line in tail)
+    return str(tail or "")
+
+
 def _emit(data: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(data) + "\n")
     sys.stdout.flush()
@@ -497,6 +565,7 @@ def cmd_wait(ns: argparse.Namespace) -> int:
             files = []
         branch, sha = _resolve_git_metadata(ns.run, payload)
         body = str(done_msg.get("body") or "")
+        released = False if ns.keep_worker else _release_worker(ns.run)
         _emit(
             {
                 "state": "done",
@@ -505,6 +574,7 @@ def cmd_wait(ns: argparse.Namespace) -> int:
                 "sha": sha,
                 "files": files,
                 "body": body,
+                "released": released,
             }
         )
         return EXIT_OK if outcome == "succeeded" else EXIT_NEGATIVE
@@ -512,7 +582,11 @@ def cmd_wait(ns: argparse.Namespace) -> int:
     esc_msg = next((m for m in messages if m.get("type") == "escalation"), None)
     if esc_msg is not None:
         body = str(esc_msg.get("body") or esc_msg.get("subject") or "")
-        _emit({"state": "escalation", "body": body})
+        out: dict[str, Any] = {"state": "escalation", "body": body}
+        resets_in = _quota_reset(body)
+        if resets_in:
+            out["quotaResetsIn"] = resets_in
+        _emit(out)
         return EXIT_NEGATIVE
 
     q_msg = next((m for m in messages if m.get("type") == "question"), None)
@@ -618,6 +692,12 @@ def cmd_status(ns: argparse.Namespace) -> int:
     else:
         state = "unknown"
 
+    resets_in = ""
+    if state not in {"done", "escalation", "question"} and state not in _SETTLED_WORKER_STATES:
+        resets_in = _quota_reset(_terminal_screen(terminal))
+        if resets_in:
+            state = "stalled_quota"
+
     payload: dict[str, Any] = {
         "run": ns.run,
         "state": state,
@@ -629,6 +709,8 @@ def cmd_status(ns: argparse.Namespace) -> int:
         "workers": workers,
         "unread": unread,
     }
+    if resets_in:
+        payload["quotaResetsIn"] = resets_in
     if peek_error:
         payload["peekError"] = peek_error
 
@@ -636,6 +718,34 @@ def cmd_status(ns: argparse.Namespace) -> int:
     if not workers and not unread:
         return EXIT_NEGATIVE
     return EXIT_OK
+
+
+def cmd_release(ns: argparse.Namespace) -> int:
+    worker = _primary_worker(ns.run)
+    if not worker:
+        raise OrcaCommandError(f"no worker found for run {ns.run}")
+    terminal = str(worker.get("terminal") or "")
+    worktree = _extract_worktree(worker)
+    clean, pushed = _worktree_saved(worktree)
+
+    reason = ""
+    if not (clean and pushed) and not ns.unsaved:
+        reason = "the worktree has uncommitted changes" if not clean else "HEAD is on no remote branch"
+    else:
+        reason = _close_terminal(terminal)
+
+    _emit(
+        {
+            "run": ns.run,
+            "terminal": terminal,
+            "worktree": worktree,
+            "clean": clean,
+            "pushed": pushed,
+            "closed": reason == "",
+            "reason": reason,
+        }
+    )
+    return EXIT_OK if reason == "" else EXIT_NEGATIVE
 
 
 def build_parser() -> _NeonArgParser:
@@ -663,6 +773,11 @@ def build_parser() -> _NeonArgParser:
         default=DEFAULT_WAIT_TIMEOUT,
         help=f"Max wait duration, capped at 9m50s (default: {DEFAULT_WAIT_TIMEOUT})",
     )
+    p_wait.add_argument(
+        "--keep-worker",
+        action="store_true",
+        help="Leave the worker's terminal open after worker_done (default: close it, keep the worktree)",
+    )
     p_wait.set_defaults(func=cmd_wait)
 
     p_reply = sub.add_parser("reply", help="Answer the worker's open question via its dispatch")
@@ -673,6 +788,17 @@ def build_parser() -> _NeonArgParser:
     p_status = sub.add_parser("status", help="Inspect worker state without consuming messages (--peek)")
     p_status.add_argument("run", help="Orca run ID")
     p_status.set_defaults(func=cmd_status)
+
+    p_release = sub.add_parser(
+        "release", help="Close the terminal of a worker that will not report; the worktree and branch stay"
+    )
+    p_release.add_argument("run", help="Orca run ID")
+    p_release.add_argument(
+        "--unsaved",
+        action="store_true",
+        help="Close even when the worktree is dirty or its HEAD is on no remote branch",
+    )
+    p_release.set_defaults(func=cmd_release)
 
     return parser
 
