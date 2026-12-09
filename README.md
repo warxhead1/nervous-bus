@@ -6,6 +6,8 @@ A lightweight, per-user event bus that turns a collection of sibling projects in
 **Schema discipline:** every channel has a JSON Schema before any producer emits.  
 **Zero server code:** the bus is a convention + a shell script. Nothing to deploy beyond Redis.
 
+> **Start here:** run the four steps in [Quick start](#quick-start). The code is in `sdk/`, `schemas/` and `adapters/`. Everything under `docs/` and `_evidence/` is working records from running the bus, so you can skip it on a first read.
+
 ```
                          nervous-bus ecosystem
                         ──────────────────────
