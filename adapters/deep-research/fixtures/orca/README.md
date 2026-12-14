@@ -7,3 +7,5 @@ Snapshots replayed by the fake Orca runner in `test_dr.py`.
 Notebook flow, in order: `nb_splash` (first visit only), `nb_create_form`, `nb_create_form_filled`, `nb_empty_notebook`, `nb_sources_menu`, `nb_text_dialog` or `nb_links_dialog`, `nb_with_sources`.
 
 `composer_sticky.txt` and `mode_menu.txt` were captured 2026-11-29 (account line removed; the sticky model's name is replaced by "Deeper"). `composer_auto.txt` is `composer_sticky.txt` with the picker relabelled Auto by hand.
+
+`image_*.txt` were captured 2026-12-13 from one signed-in `dr image` flow, in order: `image_tools_menu`, `image_composer`, `image_ready`, `image_aspect_menu`, `image_aspect_set`, `image_generating`, `image_done`, `image_more_menu` (the image's own menu), `image_response_menu`, `image_thinking` (the panel that names the model). The account link was removed, the page id is `PAGE`, the conversation id is `abc123def`, and the sticky model's name is replaced by "Deeper".

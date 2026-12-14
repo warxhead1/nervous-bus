@@ -1,0 +1,158 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/image
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - generic
+      - generic
+      - generic
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+        - generic
+          - heading "Create images" [level=1, ref=e107]
+          - button "Featured" [ref=e108]
+            - StaticText "Featured"
+          - button "Restyle" [ref=e109]
+            - StaticText "Restyle"
+          - button "Design" [ref=e110]
+            - StaticText "Design"
+          - button "Visualize" [ref=e111]
+            - StaticText "Visualize"
+          - button "By creators" [ref=e112]
+            - StaticText "By creators"
+          - button "Animate" [ref=e113]
+            - StaticText "Animate"
+          - radiogroup "Image templates"
+            - generic
+              - radio "Start with an idea or photo Describe what you'd like to see or drop in a photo" [checked=true, ref=e115]
+                - StaticText "Start with an idea or photo"
+                - StaticText "Describe what you'd like to see or drop in a photo"
+              - button "Upload a photo" [ref=e116]
+              - radio "Inversion grid by Don Toliver Restyle a photo with @inversiongrid" [checked=false, ref=e117]
+                - StaticText "Inversion grid"
+                - StaticText "by Don Toliver"
+                - StaticText "Restyle a photo with @inversiongrid"
+              - radio "Bloom by Shawna X Restyle a photo with @bloom" [checked=false, ref=e118]
+                - StaticText "Bloom"
+                - StaticText "by Shawna X"
+                - StaticText "Restyle a photo with @bloom"
+              - radio "Direct flash Restyle a photo with @directflash" [checked=false, ref=e119]
+                - StaticText "Direct flash"
+                - StaticText "Restyle a photo with @directflash"
+              - radio "Assemblage Visualize photos stacked vertically with @assemblage" [checked=false, ref=e120]
+                - StaticText "Assemblage"
+                - StaticText "Visualize photos stacked vertically with @assemblage"
+              - radio "Sculptural type Create a poster in @sculpturaltype with design details" [checked=false, ref=e121]
+                - StaticText "Sculptural type"
+                - StaticText "Create a poster in @sculpturaltype with design details"
+              - radio "Fruit stickers Create a sticker pack in @fruitstickers with design details" [checked=false, ref=e122]
+                - StaticText "Fruit stickers"
+                - StaticText "Create a sticker pack in @fruitstickers with design details"
+              - radio "Backlit subject Visualize a photo with cinematic lighting with @backlitsubject" [checked=false, ref=e123]
+                - StaticText "Backlit subject"
+                - StaticText "Visualize a photo with cinematic lighting with @backlitsubject"
+              - radio "Streetstyle Create a poster in @streetstyle with design details" [checked=false, ref=e124]
+                - StaticText "Streetstyle"
+                - StaticText "Create a poster in @streetstyle with design details"
+              - radio "High angle Change the camera angle of a photo to @highangle" [checked=false, ref=e125]
+                - StaticText "High angle"
+                - StaticText "Change the camera angle of a photo to @highangle"
+              - radio "Greenhouse Visualize a photo with @greenhouse" [checked=false, ref=e126]
+                - StaticText "Greenhouse"
+                - StaticText "Visualize a photo with @greenhouse"
+              - radio "Cyanotype by Katharine T Jacobs Restyle a photo with @cyanotype" [checked=false, ref=e127]
+                - StaticText "Cyanotype"
+                - StaticText "by Katharine T Jacobs"
+                - StaticText "Restyle a photo with @cyanotype"
+              - radio "Porcelain garden by Bruna Bismara Restyle a pet photo with @porcelaingarden" [checked=false, ref=e128]
+                - StaticText "Porcelain garden"
+                - StaticText "by Bruna Bismara"
+                - StaticText "Restyle a pet photo with @porcelaingarden"
+              - radio "Grid breaking by Pablo Rochat Restyle a photo with @gridbreaking" [checked=false, ref=e129]
+                - StaticText "Grid breaking"
+                - StaticText "by Pablo Rochat"
+                - StaticText "Restyle a photo with @gridbreaking"
+              - radio "Mini me by NEWYEAR Restyle a photo with @minime" [checked=false, ref=e130]
+                - StaticText "Mini me"
+                - StaticText "by NEWYEAR"
+                - StaticText "Restyle a photo with @minime"
+              - radio "Depth map by Jumyoung Lee Restyle a photo with @depthmap" [checked=false, ref=e131]
+                - StaticText "Depth map"
+                - StaticText "by Jumyoung Lee"
+                - StaticText "Restyle a photo with @depthmap"
+              - radio "Blue hour Restyle a photo with @bluehour" [checked=false, ref=e132]
+                - StaticText "Blue hour"
+                - StaticText "Restyle a photo with @bluehour"
+              - radio "Lace Create an invitation in @lace with design details" [checked=false, ref=e133]
+                - StaticText "Lace"
+                - StaticText "Create an invitation in @lace with design details"
+              - radio "Art toy Visualize a photo as a designer toy with @arttoy" [checked=false, ref=e134]
+                - StaticText "Art toy"
+                - StaticText "Visualize a photo as a designer toy with @arttoy"
+              - radio "K-pop makeup by Risabae Restyle a photo with @kpopmakeup" [checked=false, ref=e135]
+                - StaticText "K-pop makeup"
+                - StaticText "by Risabae"
+                - StaticText "Restyle a photo with @kpopmakeup"
+              - radio "Synthetic dreams by Antoni Tudisco Restyle a photo with @syntheticdreams" [checked=false, ref=e136]
+                - StaticText "Synthetic dreams"
+                - StaticText "by Antoni Tudisco"
+                - StaticText "Restyle a photo with @syntheticdreams"
+              - radio "Carnivorous couture by Bruna Bismara Restyle a photo with @carnivorouscouture" [checked=false, ref=e137]
+                - StaticText "Carnivorous couture"
+                - StaticText "by Bruna Bismara"
+                - StaticText "Restyle a photo with @carnivorouscouture"
+              - radio "Whimsical by Nourane Owais Restyle a photo with @whimsical" [checked=false, ref=e138]
+                - StaticText "Whimsical"
+                - StaticText "by Nourane Owais"
+                - StaticText "Restyle a photo with @whimsical"
+              - radio "Prefungal cortex by Joseph Melhuish Create an image in @prefungalcortex with a scene" [checked=false, ref=e139]
+                - StaticText "Prefungal cortex"
+                - StaticText "by Joseph Melhuish"
+                - StaticText "Create an image in @prefungalcortex with a scene"
+              - radio "Scrapbook Create a GIF of a photo with a paper frame" [checked=false, ref=e140]
+                - StaticText "Scrapbook"
+                - StaticText "Create a GIF of a photo with a paper frame"
+              - radio "Y2K stickers Create a GIF like a photo was taken in 2004" [checked=false, ref=e141]
+                - StaticText "Y2K stickers"
+                - StaticText "Create a GIF like a photo was taken in 2004"
+              - radio "Create your own style Describe your style or drop in a reference photo" [checked=false, ref=e142]
+                - StaticText "Create your own style"
+                - StaticText "Describe your style or drop in a reference photo"
+              - button "Upload a photo" [ref=e143]
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e14]
+                  - button "Deselect Images" [ref=e114]
+                    - StaticText "Images"
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e28]: A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art, muted palette
+                      - paragraph
+                        - StaticText "A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art, muted palette"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=false, ref=e146]
+                        - StaticText "Deeper"
+                    - generic
+                      - generic
+                        - button "Dictate (^⇧D)" [ref=e29]
+                      - button "Send message" [ref=e147]
+                  - button "Aspect ratio" [expanded=false, ref=e144]
+                    - StaticText "Aspect ratio"
+                  - button "Format" [expanded=false, ref=e145]
+                    - StaticText "Format"
+    - button "Turn on temporary chat" [ref=e6]

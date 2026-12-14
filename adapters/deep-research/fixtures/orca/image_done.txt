@@ -1,0 +1,79 @@
+page: PAGE
+Iron Nails and Frost - Google Gemini — https://gemini.google.com/app/abc123def
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+        - generic
+          - heading "Conversation with Gemini" [level=1, ref=e165]
+          - generic
+            - generic
+              - heading "You said A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art,…" [level=5, ref=e171]
+              - paragraph
+                - StaticText "A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art, muted palette"
+            - button "Copy prompt" [ref=e169]
+            - button "Edit" [ref=e170]
+            - generic
+              - heading "Gemini said" [level=6, ref=e172]
+              - generic
+                - generic
+                  - button ", AI generated" [ref=e183]
+                    - image ", AI generated"
+                  - generic
+                    - button "Edit image" [ref=e184]
+                      - StaticText "Edit"
+                    - button "More options" [expanded=false, ref=e185]
+              - generic
+                - StaticText "Editing is now more precise than ever. Tap on your image to edit it."
+                - button "Edit" [ref=e181]
+                  - StaticText "Edit"
+                - button "Dismiss" [ref=e182]
+              - button "Good response" [ref=e177]
+              - button "Bad response" [ref=e178]
+              - button "Redo" [ref=e179]
+              - button "Share image" [ref=e176]
+              - button "Show more options" [ref=e180]
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e14]
+                  - button "Deselect Images" [ref=e114]
+                    - StaticText "Images"
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e28]: 
+
+                      - StaticText "Describe your image"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=false, ref=e146]
+                        - StaticText "Deeper"
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e29]
+                  - button "Aspect ratio, 16:9" [expanded=false, ref=e144]
+                    - StaticText "16:9"
+                  - button "Format" [expanded=false, ref=e145]
+                    - StaticText "Format"
+            - paragraph
+              - StaticText "Gemini is AI and can make mistakes."
+    - button "Share conversation" [ref=e173]
+      - StaticText "Share"
+    - generic [ref=e174] focusable [tabindex]
+      - button "Open menu for conversation actions." [ref=e175]
+  - StaticText "Selecting the optimal visual composition"

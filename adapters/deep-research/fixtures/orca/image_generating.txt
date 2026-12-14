@@ -1,0 +1,58 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app/abc123def
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+        - generic
+          - heading "Conversation with Gemini" [level=1, ref=e165]
+          - generic
+            - generic
+              - heading "You said A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art,…" [level=5, ref=e171]
+              - paragraph
+                - StaticText "A ring of iron nails hung in a ship's cradle, rimed with pale green frost, dark fantasy concept art, muted palette"
+            - button "Copy prompt" [ref=e169]
+            - button "Edit" [disabled, ref=e170]
+            - generic
+              - image
+              - StaticText "Structuring the nail ring composition"
+              - heading "Gemini said" [level=6, ref=e172]
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=false, ref=e14]
+                  - button "Deselect Images" [ref=e114]
+                    - StaticText "Images"
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e28]: 
+
+                      - StaticText "Describe your image"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=false, ref=e146]
+                        - StaticText "Deeper"
+                    - button "Stop response" [ref=e147]
+                  - button "Aspect ratio, 16:9" [expanded=false, ref=e144]
+                    - StaticText "16:9"
+                  - button "Format" [expanded=false, ref=e145]
+                    - StaticText "Format"
+            - paragraph
+              - StaticText "Gemini is AI and can make mistakes."
+  - StaticText "Structuring the nail ring composition"
