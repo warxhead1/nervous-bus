@@ -110,7 +110,8 @@ class FakeOrca:
                 self.dom_clicks = getattr(self, "dom_clicks", []) + [pats]
                 for pat in pats:
                     hit = next((r for role, name, r in dr.parse_snapshot(self._snapshot())
-                                if role in ("button", "menuitem", "menuitemcheckbox") and re.search(pat, name.strip())), None)
+                                if role in ("button", "menuitem", "menuitemcheckbox", "menuitemradio")
+                                and re.search(pat, name.strip())), None)
                     if hit:
                         self._click(hit)
                         break
@@ -1559,3 +1560,347 @@ def test_report_js_reads_both_source_lists():
     assert ".unused-sources" in dr.UNUSED_SOURCES_SELECTOR
     js = dr.REPORT_JS % ("[]", '"u"', '"x"')
     assert "consulted:items(unusedSel)" in js
+
+
+# ---------------------------------------------------------------- dr image (real captures, 2026-12-13)
+
+IMG_PROMPT = "A ring of iron nails hung in a ship's cradle (secret-image-prompt)"
+
+
+def fake_jpeg(w=2720, h=1530):
+    import struct
+    return (b"\xff\xd8\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            + b"\xff\xc0" + struct.pack(">HBHHB", 17, 8, h, w, 3) + b"\x00" * 9 + b"\xff\xd9")
+
+
+class FakeImage(FakeOrca):
+    """Replays the image-tool captures. `download` writes a JPEG to the requested path."""
+
+    FLOW = {
+        ("composer", r"^Upload & tools"): "image_tools_menu",
+        ("image_tools_menu", r"^Create image$"): "image_composer",
+        ("image_ready", r"^Aspect ratio"): "image_aspect_menu",
+        ("image_aspect_menu", r"^16:9$"): "image_aspect_set",
+        ("image_ready", r"^Send message"): "image_generating",
+        ("image_aspect_set", r"^Send message"): "image_generating",
+        ("image_done", r"^More options$"): "image_more_menu",
+        ("image_done", r"^Show more options$"): "image_response_menu",
+        ("image_response_menu", r"^Show thinking steps$"): "image_thinking",
+        ("image_thinking", r"^Close sidebar$"): "image_done",
+    }
+    SNAP = {k: k for k in ("image_tools_menu", "image_composer", "image_ready", "image_aspect_menu",
+                           "image_aspect_set", "image_generating", "image_done", "image_more_menu",
+                           "image_response_menu", "image_thinking")}
+    SNAP["composer"] = "composer"
+
+    def __init__(self, generating_polls=2, done="image_done", **kw):
+        super().__init__(**kw)
+        self.generating_polls, self.done = generating_polls, done
+        self.sends, self.downloads = 0, []
+
+    def __call__(self, args):
+        cmd = args[0]
+        if cmd == "fill":
+            self.calls.append(list(args))
+            self.filled = args[args.index("--value") + 1]
+            self.phase = "image_ready"
+            return json.dumps({"ok": True, "result": {}})
+        if cmd == "download":
+            self.calls.append(list(args))
+            assert self.phase == "image_more_menu", self.phase
+            ref = args[args.index("--selector") + 1]
+            assert ref == "@e186"  # the image menu's Download item
+            path = Path(args[args.index("--path") + 1])
+            path.write_bytes(fake_jpeg())
+            self.downloads.append(path)
+            self.phase = "image_done"
+            return json.dumps({"ok": True, "result": {"path": str(path)}})
+        if cmd == "eval" and "location.href" in args[args.index("--expression") + 1]:
+            self.calls.append(list(args))
+            url = "https://gemini.google.com/app" + ("/abc123def" if self.sends else "")
+            return json.dumps({"ok": True, "result": {"result": url}})
+        return super().__call__(args)
+
+    def _snapshot(self):
+        if self.first_snap and self.phase == "composer":
+            return self.first_snap
+        if self.phase == "image_generating":
+            if self.generating_polls <= 0:
+                self.phase = self.done
+            else:
+                self.generating_polls -= 1
+        return snap(self.SNAP[self.phase])
+
+    def _click(self, ref):
+        before = self.phase
+        super()._click(ref)
+        if before != self.phase and self.phase == "image_generating":
+            self.sends += 1
+
+
+def image_engine(tmp_path, fake, cfg=None):
+    clk = Clock()
+    return dr.GeminiWebEngine(cfg or CFG, runner=fake, sleep=clk.sleep, clock=clk.now, runs_dir=tmp_path / "runs"), clk
+
+
+def make_image(tmp_path, fake=None, aspect="16:9", out=None, cfg=None):
+    fake = fake or FakeImage()
+    eng, clk = image_engine(tmp_path, fake, cfg)
+    out = out or tmp_path / "art" / "nails.png"
+    run = dr.execute_image(eng, IMG_PROMPT, out, cfg or CFG, tmp_path / "runs", aspect=aspect)
+    return run, fake, clk
+
+
+def test_image_captures_map_to_every_image_ui_key():
+    assert dr.find_ref(snap("image_tools_menu"), "create_image") == "@e36"
+    assert not dr.is_checked(snap("image_tools_menu"), "create_image")
+    comp = snap("image_composer")
+    assert dr.find_ref(comp, "image_on") == "@e114" and dr.find_ref(comp, "prompt") == "@e28"
+    assert dr.find_ref(comp, "aspect") is None  # the ratio button needs text in the box
+    ready = snap("image_ready")
+    assert dr.find_ref(ready, "aspect") == "@e144" and dr.aspect_label(ready) == "Aspect ratio"
+    assert dr.find_ref(ready, "send") == "@e147"
+    menu = snap("image_aspect_menu")
+    assert [dr.find_ref(menu, "item", dr.aspect_spec(a)) for a in dr.ASPECTS] == \
+        ["@e148", "@e149", "@e150", "@e151", "@e152"]
+    assert dr.aspect_label(snap("image_aspect_set")) == "Aspect ratio, 16:9"
+    gen = snap("image_generating")
+    assert dr.find_ref(gen, "running") and not dr.find_refs(gen, "image_ready")
+    done = snap("image_done")
+    assert dr.find_refs(done, "image_ready") == ["@e183"] and not dr.find_ref(done, "running")
+    assert dr.find_refs(done, "image_more") == ["@e185"]  # "Show more options" is the response menu, not this
+    assert dr.find_refs(done, "response_more") == ["@e180"]
+    assert dr.find_ref(snap("image_more_menu"), "image_download") == "@e186"
+    assert dr.find_ref(snap("image_response_menu"), "thinking_steps") == "@e198"
+    think = snap("image_thinking")
+    assert dr.find_ref(think, "close_panel") == "@e208"
+    assert re.findall(dr.UI["model_used"], think) == ["Nano Banana 3"]
+    assert re.findall(dr.UI["model_status"], think) == ["Nano Banana 3"]
+    assert re.search(dr.UI["image_model"], "Nano Banana 3")
+
+
+def test_image_labels_live_only_in_the_ui_table():
+    src = (HERE / "dr.py").read_text()
+    body = src.split("def image_start")[1].split("\nMD_LINK =")[0]
+    for label in ('"Create image"', "Nano Banana", '"Download"', '"More options"', '"Aspect ratio',
+                  '"Show thinking steps"', '"Close sidebar"', "AI generated", "Deselect Images"):
+        assert label not in body, label
+
+
+def test_image_end_to_end_saves_the_full_file_with_a_sidecar(tmp_path):
+    run, fake, _ = make_image(tmp_path)
+    img = tmp_path / "art" / "nails.jpg"  # Gemini sends JPEG, so the .png suffix is corrected
+    assert img.read_bytes() == fake_jpeg() and not (tmp_path / "art" / "nails.png").exists()
+    assert not list((tmp_path / "art").glob("*.part"))
+    side = json.loads((tmp_path / "art" / "nails.jpg.json").read_text())
+    assert side["prompt"] == IMG_PROMPT and side["model_label"] == "Nano Banana 3"
+    assert side["model_label_source"] == "thinking steps"
+    assert side["conversation_id"] == "abc123def"
+    assert side["conversation_url"] == "https://gemini.google.com/app/abc123def"
+    assert (side["width"], side["height"], side["format"]) == (2720, 1530, "jpeg")
+    import hashlib
+    assert side["sha256"] == hashlib.sha256(fake_jpeg()).hexdigest() and side["bytes"] == len(fake_jpeg())
+    assert side["aspect"] == "16:9" and re.match(r"\d{4}-\d\d-\d\dT", side["created"])
+    rec = json.loads((tmp_path / "runs" / run["run_id"] / "run.json").read_text())
+    assert rec["status"] == "completed" and rec["kind"] == "image" and rec["model_ok"] is True
+    assert rec["interaction_id"] == "abc123def" and rec["images"][0]["path"] == str(img)
+    clicks = [c[2] for c in fake.calls if c[0] == "click"]
+    # tools, Create image, aspect, 16:9, send, image menu, response menu, thinking steps, close panel
+    assert clicks == ["@e13", "@e36", "@e144", "@e152", "@e147", "@e185", "@e180", "@e198", "@e208"]
+    assert fake.filled == IMG_PROMPT and fake.sends == 1 and fake.tabs_open == 0
+
+
+def test_image_without_aspect_leaves_the_ratio_alone(tmp_path):
+    _, fake, _ = make_image(tmp_path, aspect=None)
+    assert "@e144" not in [c[2] for c in fake.calls if c[0] == "click"]
+
+
+def test_image_already_selected_tool_is_not_toggled_off(tmp_path):
+    fake = FakeImage(first="image_composer")
+    make_image(tmp_path, fake)
+    assert "@e36" not in [c[2] for c in fake.calls if c[0] == "click"]
+
+
+def test_image_never_overwrites_and_refuses_before_opening_a_tab(tmp_path):
+    (tmp_path / "nails.jpg").write_bytes(b"old")
+    fake = FakeImage()
+    with pytest.raises(dr.DrError, match="overwrite") as e:
+        make_image(tmp_path, fake, out=tmp_path / "nails.png")
+    assert e.value.code == dr.EXIT_USAGE and fake.calls == []
+
+
+def test_image_signed_out_exits_3_without_submitting(tmp_path):
+    fake = FakeImage(first_snap=(FIX / "signed_out_tools_menu.txt").read_text())
+    with pytest.raises(dr.DrError) as e:
+        make_image(tmp_path, fake)
+    assert e.value.code == dr.EXIT_LOGIN == 3
+    assert not any(c[0] in ("fill", "download") for c in fake.calls) and fake.sends == 0
+    assert fake.tabs_open == 0 and not list((tmp_path / "runs").glob("*/run.json"))
+
+
+def test_image_dark_tab_exits_5(tmp_path, capsys):
+    fake = FakeImage()
+    fake.dark = True
+    rc = dr.main(["--runs-dir", str(tmp_path / "runs"), "image", IMG_PROMPT, "--out", str(tmp_path / "x.png")],
+                 runner=fake, lint=lambda q: [])
+    assert rc == dr.EXIT_NOPAINT == 5 and "not painting" in capsys.readouterr().err
+    assert not any(c[0] in ("snapshot", "fill") for c in fake.calls) and fake.tabs_open == 0
+
+
+def test_image_setup_failure_before_typing_keeps_a_screenshot(tmp_path):
+    class ToolNeverSelects(FakeImage):
+        def _click(self, ref):
+            if self.phase == "image_tools_menu" and ref == "@e36":
+                return
+            super()._click(ref)
+    fake = ToolNeverSelects()
+    fake.shot = tmp_path / "shot.png"
+    fake.shot.write_bytes(b"png")
+    with pytest.raises(dr.DrError, match="image-tool chip") as e:
+        make_image(tmp_path, fake)
+    d = Path(e.value.bundles[-1])
+    info = json.loads((d / "failure.json").read_text())
+    assert info["step"] == "image tool" and (d / "screenshot.png").is_file()
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 2  # setup retried once, fresh tab
+    assert fake.tabs_open == 0 and fake.filled is None
+
+
+def test_image_failure_after_typing_has_no_screenshot_and_no_prompt(tmp_path):
+    class AspectMenuNeverOpens(FakeImage):
+        def _click(self, ref):
+            if ref == "@e144":
+                return
+            super()._click(ref)
+    fake = AspectMenuNeverOpens()
+    fake.shot = tmp_path / "shot.png"
+    fake.shot.write_bytes(b"png")
+    with pytest.raises(dr.DrError, match="aspect ratio menu") as e:
+        make_image(tmp_path, fake)
+    for b in e.value.bundles:
+        d = Path(b)
+        info = json.loads((d / "failure.json").read_text())
+        assert info["step"] == "aspect" and "skipped" in info["screenshot"]
+        assert not (d / "screenshot.png").exists()
+        assert all(IMG_PROMPT not in f.read_text() for f in d.iterdir())
+    assert fake.sends == 0 and fake.tabs_open == 0
+
+
+def test_image_reply_without_an_image_exits_7_and_is_not_resent(tmp_path):
+    class Refuses(FakeImage):
+        def _snapshot(self):
+            s = super()._snapshot()
+            if self.phase == "image_done":
+                return s.replace('button ", AI generated" [ref=e183]', 'StaticText "I can\'t make that image."')
+            return s
+    fake = Refuses()
+    with pytest.raises(dr.DrError, match="without an image") as e:
+        make_image(tmp_path, fake)
+    assert e.value.code == dr.EXIT_NOIMAGE == 7 and "can't make that image" in str(e.value)
+    assert fake.sends == 1 and not fake.downloads and fake.tabs_open == 0
+    rec = json.loads(next((tmp_path / "runs").glob("2*/run.json")).read_text())
+    assert rec["status"] == "failed" and rec["interaction_id"] == "abc123def" and Path(rec["failure_bundle"]).is_dir()
+
+
+def test_image_generation_timeout_is_an_api_error_with_a_bundle(tmp_path):
+    fake = FakeImage(generating_polls=10_000)
+    with pytest.raises(dr.DrError, match="timed out waiting for the image") as e:
+        make_image(tmp_path, fake, cfg=dict(CFG, image_timeout=60.0))
+    assert e.value.code == dr.EXIT_API and e.value.bundles and fake.sends == 1
+
+
+def test_image_model_label_falls_back_to_the_status_line(tmp_path):
+    class NoPanel(FakeImage):
+        def _snapshot(self):
+            s = super()._snapshot()
+            if self.phase == "image_generating":
+                s += '\n  - StaticText "Creating your image with Nano Banana 3"\n'
+            return s.replace('menuitem "Show thinking steps"', 'menuitem "Listen again"')
+    run, _, _ = make_image(tmp_path, NoPanel())
+    side = json.loads(Path(run["images"][0]["sidecar"]).read_text())
+    assert side["model_label"] == "Nano Banana 3" and side["model_label_source"] == "status line"
+
+
+def test_cli_image_exit_code_reports_a_different_model(tmp_path, capsys):
+    class OtherModel(FakeImage):
+        def _snapshot(self):
+            return super()._snapshot().replace("Used Nano Banana 3", "Used Nano Banana 2")
+    rc = dr.main(["--runs-dir", str(tmp_path / "runs"), "image", IMG_PROMPT, "--out", str(tmp_path / "a.png")],
+                 runner=OtherModel(), lint=lambda q: [])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == dr.EXIT_FAIL and out["model_label"] == "Nano Banana 2" and out["model_ok"] is False
+    assert (tmp_path / "a.jpg").is_file()  # the image is still kept
+
+
+def test_cli_image_happy_path_and_usage_errors(tmp_path, capsys):
+    rc = dr.main(["--runs-dir", str(tmp_path / "runs"), "image", IMG_PROMPT, "--out", str(tmp_path / "a.png"),
+                  "--aspect", "16:9"], runner=FakeImage(), lint=lambda q: [])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["status"] == "completed" and out["model_label"] == "Nano Banana 3"
+    assert out["images"][0]["width"] == 2720
+    assert dr.main(["image", "--out", str(tmp_path / "b.png")], runner=FakeImage(), lint=lambda q: []) == dr.EXIT_USAGE
+    assert dr.main(["image", "x", "--out", str(tmp_path / "b.png"), "--n", "0"], runner=FakeImage(),
+                   lint=lambda q: []) == dr.EXIT_USAGE
+    with pytest.raises(SystemExit):
+        dr.main(["image", "x", "--out", "b.png", "--aspect", "2:1"])
+    assert dr.main(["--runs-dir", str(tmp_path / "runs"), "image", "x", "--out", str(tmp_path / "c.png")],
+                   runner=FakeImage(), lint=lambda q: ["SECRET"]) == dr.EXIT_FAIL
+
+
+def test_two_images_go_in_one_conversation_and_take_the_newest(tmp_path):
+    class Two(FakeImage):
+        refilled = False
+
+        def __call__(self, args):
+            if args[0] == "fill" and self.sends:  # second prompt, typed on the finished page
+                self.calls.append(list(args))
+                self.refilled = True
+                return json.dumps({"ok": True, "result": {}})
+            if args[0] == "click" and args[2] == "@e901":
+                self.calls.append(list(args))
+                self.phase = "image_more_menu"
+                return json.dumps({"ok": True, "result": {}})
+            return super().__call__(args)
+
+        def _snapshot(self):
+            s = super()._snapshot()
+            if self.phase == "image_done" and self.refilled:
+                s += '\n- button "Send message" [ref=e147]\n'
+            if self.sends >= 2 and self.phase != "image_generating":
+                s = s.replace('button ", AI generated" [ref=e183]',
+                              'button ", AI generated" [ref=e183]\n- button ", AI generated" [ref=e900]')
+                s = s.replace('button "More options" [expanded=false, ref=e185]',
+                              'button "More options" [expanded=false, ref=e185]\n'
+                              '- button "More options" [expanded=false, ref=e901]')
+            return s
+
+        def _click(self, ref):
+            if self.phase == "image_done" and self.refilled and ref == "@e147":
+                self.phase, self.sends, self.refilled, self.generating_polls = "image_generating", self.sends + 1, False, 1
+                return
+            super()._click(ref)
+    fake = Two()
+    eng, _ = image_engine(tmp_path, fake)
+    run = dr.execute_image(eng, IMG_PROMPT, tmp_path / "n.png", CFG, tmp_path / "runs", n=2)
+    assert run["status"] == "completed" and fake.sends == 2 and len(fake.downloads) == 2
+    assert [Path(i["path"]).name for i in run["images"]] == ["n-1.jpg", "n-2.jpg"]
+    assert json.loads((tmp_path / "n-2.jpg.json").read_text())["index"] == 2
+    more = [c[2] for c in fake.calls if c[0] == "click" and c[2] in ("@e185", "@e901")]
+    assert more == ["@e185", "@e901"]  # the second download comes from the newest image's menu
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1 and fake.tabs_open == 0
+
+
+def test_image_info_reads_each_format_and_rejects_others():
+    import struct
+    import zlib
+    png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">IIBBBBB", 640, 360, 8, 2, 0, 0, 0)
+    png += struct.pack(">I", zlib.crc32(png[12:29]))
+    assert dr.image_info(png) == ("png", 640, 360)
+    assert dr.image_info(fake_jpeg(1024, 1024)) == ("jpeg", 1024, 1024)
+    assert dr.image_info(b"GIF89a" + struct.pack("<HH", 30, 20)) == ("gif", 30, 20)
+    vp8x = b"RIFF\x00\x00\x00\x00WEBPVP8X" + b"\x00" * 8 + (1919).to_bytes(3, "little") + (1079).to_bytes(3, "little")
+    assert dr.image_info(vp8x) == ("webp", 1920, 1080)
+    with pytest.raises(dr.DrError, match="not a PNG"):
+        dr.image_info(b"<html>sign in</html>")
+    assert dr.final_image_path(Path("a.png"), "jpeg") == Path("a.jpg")
+    assert dr.final_image_path(Path("a.jpeg"), "jpeg") == Path("a.jpeg")
+    assert dr.final_image_path(Path("a.png"), "png") == Path("a.png")

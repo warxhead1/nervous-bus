@@ -1,0 +1,86 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app
+- generic
+  - main
+    - button "Open sidebar" [expanded=false, ref=e2]
+    - region "Side Navigation" [ref=e1]
+      - generic
+        - navigation "Main actions menu" [ref=e3]
+          - link "New chat" [ref=e8]
+        - navigation "Additional actions menu" [ref=e4]
+          - link "Search chats" [ref=e9]
+          - link "Library" [ref=e10]
+          - link "Images" [ref=e11]
+          - link "Scheduled" [ref=e12]
+          - link "Daily brief" [ref=e13]
+      - group
+        - button "Settings" [expanded=false, ref=e7]
+    - generic
+      - generic
+        - generic
+          - generic
+            - generic
+              - generic
+                - heading "Nano Banana 3 is here" [level=1, ref=e18]
+                - paragraph
+                  - StaticText "New look, new tools, new model. Go bananas on your biggest ideas."
+                - button "Explore" [ref=e30]
+                  - StaticText "Explore"
+              - generic
+                - button "Restyle a photo with @arttoy" [ref=e19]
+                - button "Restyle a photo with @bluehour" [ref=e20]
+                - button "Restyle a photo with @greenhouse" [ref=e21]
+                - button "Restyle a photo with @backlitsubject" [ref=e22]
+                - button "Create a poster with @streetstyle" [ref=e23]
+                - button "Restyle a photo with @minime" [ref=e24]
+                - button "Restyle a photo with @depthmap" [ref=e25]
+                - button "Restyle a photo with @inversiongrid" [ref=e26]
+                - button "Restyle a photo with @bloom" [ref=e27]
+          - generic
+            - status
+            - generic
+              - generic
+                - generic
+                  - button "Upload & tools" [expanded=true, ref=e14]
+                  - generic
+                    - textbox "Enter a prompt for Gemini" [ref=e28]: 
+
+                      - StaticText "Type @ for connectors, skills and more"
+                      - paragraph
+                        - LineBreak "\n"
+                  - generic
+                    - group
+                      - button "Open mode picker, currently Deeper" [expanded=false, ref=e17]
+                        - StaticText "Deeper"
+                    - generic
+                      - button "Dictate (^⇧D)" [ref=e29]
+              - group
+                - generic
+                  - button "Chat" [ref=e15]
+                    - StaticText "Chat"
+                  - button "Task" [ref=e16]
+                    - StaticText "Task"
+            - paragraph
+              - LineBreak "\n"
+    - button "Turn on temporary chat" [ref=e6]
+  - menu "Menu options" [ref=e31] focusable [tabindex]
+    - menuitem "Upload files. Documents, data, code files" [ref=e32]
+      - StaticText "Upload files"
+    - menuitem "Add from Drive. Sheets, Docs, Slides" [ref=e33]
+      - StaticText "Add from Drive"
+    - menuitem "More uploads" [expanded=false, ref=e34]
+      - StaticText "More uploads"
+    - separator
+    - menuitemcheckbox "Search Google" [checked=false, ref=e35]
+      - StaticText "Search Google"
+    - menuitemcheckbox "Create image" [checked=false, ref=e36]
+      - generic
+        - StaticText "Create image"
+    - menuitemcheckbox "Create video" [checked=false, ref=e37]
+      - StaticText "Create video"
+    - menuitemcheckbox "Create music" [checked=false, ref=e38]
+      - StaticText "Create music"
+    - menuitemcheckbox "Canvas" [checked=false, ref=e39]
+      - StaticText "Canvas"
+    - menuitem "More tools" [expanded=false, ref=e40]
+      - StaticText "More tools"

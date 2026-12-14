@@ -9,6 +9,7 @@ dr sink kb <run_id>          # markdown + frontmatter -> `kb ingest --tier inbox
 dr sink hearth <run_id> --collection <id>   # claims sidecar + land claims with sources in a Hearth collection
 dr notebook <run_id>         # add the audited report to Gemini Notebook through Orca's browser
 dr cost                      # per-run and cumulative usage
+dr image "prompt" --out art.png [--aspect 16:9] [--n 1]   # an image from Gemini's Create image tool (Nano Banana 3)
 ```
 
 No API key is used or accepted. The engine drives gemini.google.com through `orca` browser subcommands, so the Orca browser profile `dr` opens tabs in must be signed in to Google. Tabs open in Orca's own default for the worktree. Set `browser_profile = "<id>"` in `~/.config/deep-research/config.toml` (ids from `orca tab profile list`) to pin another profile. Signed out, `dr run` exits 3 without submitting anything. `--delete-remote` is refused: conversations are never deleted.
@@ -26,9 +27,17 @@ Each run lives in `--runs-dir` (default `$XDG_STATE_HOME/deep-research/runs/<run
 
 A start that fails before the send click writes `<runs>/failed-<timestamp>/` (last snapshot, URL, screenshot, step name, time) and prints its path as `failure_bundle` in a JSON line on stderr. The setup is retried once in a fresh tab; a failure after the send click is never retried. The snapshot has the question redacted and no screenshot is taken once the question is typed.
 
+## Images
+
+`dr image` opens gemini.google.com in Orca's browser and turns on the tools menu's Create image item. The composer's model picker lists no image model: the tool runs Nano Banana 3. It types the prompt, then picks `--aspect` (1:1, 9:16, 3:4, 4:3, 16:9) from the Aspect ratio button. That button only appears once the box holds text. It sends, waits for the image, and saves it through the image's own More options > Download item with `orca download`. That item delivers the full-size file, observed as a 2720x1530 JPEG for 16:9. Nothing lands in `~/Downloads`. When the `--out` suffix does not match the bytes, the suffix is corrected (`art.png` becomes `art.jpg`), and the JSON on stdout gives the real path. An existing file is never overwritten.
+
+Next to each image goes `<file>.json`: prompt, `model_label` as the UI showed it, `model_label_source`, conversation id and URL, creation time, width, height, format, bytes, and sha256. The label is read from the response's Show thinking steps panel ("Used Nano Banana 3"). The panel is closed again. If that panel is missing, the label comes from the "Creating your image with ..." status line. The run record is `<runs>/<run_id>/run.json` with `kind: image`.
+
+Exit codes: 0 done. 1 means the UI named a model other than Nano Banana 3 (the image is still kept). 3 means signed out, and nothing is submitted. 5 means the tab is not painting. 7 means Gemini answered without an image. 4 is any other UI timeout. The setup is retried once in a fresh tab and leaves a failure bundle, with no screenshot once the prompt is typed. Nothing is retried after the send. `--n 2` sends the prompt again in the same conversation and saves `<stem>-1`, `<stem>-2`.
+
 ## Config
 
-`$XDG_CONFIG_HOME/deep-research/config.toml` or `--config`. Keys: `engine` (`gemini-web`), `orca_bin`, `step_timeout` (seconds to wait for each UI step), `poll_initial`, `poll_max`, `timeout` (seconds, then the tab is closed and the run marked timeout), `judge_cmd` (default `claude -p --model haiku --output-format json`, prompt on stdin), `judge_timeout`, `fetch_timeout`, `fetch_max_bytes`, `kb_bin`.
+`$XDG_CONFIG_HOME/deep-research/config.toml` or `--config`. Keys: `engine` (`gemini-web`), `orca_bin`, `step_timeout` (seconds to wait for each UI step), `poll_initial`, `poll_max`, `timeout` (seconds, then the tab is closed and the run marked timeout), `image_timeout` (seconds to wait for an image, default 600), `judge_cmd` (default `claude -p --model haiku --output-format json`, prompt on stdin), `judge_timeout`, `fetch_timeout`, `fetch_max_bytes`, `kb_bin`.
 
 ## Audit
 

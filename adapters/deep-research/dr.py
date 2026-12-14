@@ -34,6 +34,7 @@ MAX_CONFIDENCE = 0.4
 DEFAULT_JUDGE = "claude -p --model haiku --output-format json"
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_LOGIN, EXIT_API, EXIT_NOPAINT, EXIT_NOPLAN = 0, 1, 2, 3, 4, 5, 6
+EXIT_NOIMAGE = 7  # Gemini answered the image prompt without an image (a refusal or a text reply)
 
 
 class DrError(Exception):
@@ -141,7 +142,32 @@ UI = {
     "running": ("button", r"^Stop (response|research)"),
     "share_export": ("button", r"^Share & [Ee]xport"),
     "export_docs": ("menuitem", r"^Export to Docs"),
+    # ---- `dr image` (observed 2026-12-13). The model picker lists no image model; images come from
+    # the "Create image" tool, which runs Nano Banana 3 whatever the picker shows.
+    "create_image": ("menuitemcheckbox", r"^Create image$"),
+    # the composer chip while the image tool is on.
+    "image_on": ("button", r"^Deselect Images?$"),
+    # appears only once the prompt box holds text; its label gains ", 16:9" once a ratio is picked.
+    "aspect": ("button", r"^Aspect ratio\b"),
+    # one item per ratio in the aspect menu; %s is the escaped ratio.
+    "aspect_item": ("menuitemradio", r"^%s$"),
+    # the finished image is a button whose name is the alt text ", AI generated".
+    "image_ready": ("button", r"AI generated$"),
+    # the image's own menu; its Download item is the full-size file (not the on-page preview).
+    "image_more": ("button", r"^More options$"),
+    "image_download": ("menuitem", r"^Download( image)?$"),
+    # the response's menu; "Show thinking steps" opens a side panel that names the model.
+    "response_more": ("button", r"^Show more options$"),
+    "thinking_steps": ("menuitem", r"^Show thinking steps$"),
+    "close_panel": ("button", r"^Close sidebar$"),
+    # text patterns (not refs). The thinking panel ends with "Used <model>"; the status line under the
+    # composer reads "Creating your image with <model>" while the image is made.
+    "model_used": r'StaticText "Used ([^"]+)"',
+    "model_status": r'StaticText "Creating your image with ([^"]+)"',
+    "reply_heading": r'heading "Gemini said"',
+    "image_model": r"^Nano Banana 3\b",
 }
+ASPECTS = ("1:1", "9:16", "3:4", "4:3", "16:9")
 
 # Gemini Notebook, inside gemini.google.com (observed 2026-11-26). notebook.google.com is not used.
 NOTEBOOK_BASE = "https://gemini.google.com"
@@ -278,6 +304,63 @@ def find_ref(snapshot, key, table=None):
     return None
 
 
+def find_refs(snapshot, key, table=None):
+    """Every ref matching UI[key], in page order (the last is the newest response)."""
+    return [ref for role, pat in _spec(key, table)
+            for r, name, ref in parse_snapshot(snapshot) if r == role and re.search(pat, name)]
+
+
+def aspect_spec(ratio):
+    role, pat = UI["aspect_item"]
+    return {"item": (role, pat % re.escape(ratio))}
+
+
+def aspect_label(snapshot):
+    """The aspect button's label ('Aspect ratio' or 'Aspect ratio, 16:9'), or None when absent."""
+    role, pat = UI["aspect"]
+    return next((n for r, n, _ in parse_snapshot(snapshot) if r == role and re.search(pat, n)), None)
+
+
+def image_info(data):
+    """(format, width, height) of PNG, JPEG, WebP or GIF bytes. Raises DrError on anything else."""
+    import struct
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return "png", w, h
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", data[6:10])
+        return "gif", w, h
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X":
+            return "webp", 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+        if chunk == b"VP8L":
+            b = int.from_bytes(data[21:25], "little")
+            return "webp", (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
+        if chunk == b"VP8 ":
+            w, h = struct.unpack("<HH", data[26:30])
+            return "webp", w & 0x3FFF, h & 0x3FFF
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                i += 1 if marker == 0xFF else 2
+                continue
+            seg = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return "jpeg", w, h
+            i += 2 + seg
+    raise DrError("the downloaded file is not a PNG, JPEG, WebP or GIF image")
+
+
+IMAGE_SUFFIX = {"png": ".png", "jpeg": ".jpg", "webp": ".webp", "gif": ".gif"}
+
+
 def orca_runner(orca_bin="orca"):
     """Default runner: argv list -> stdout text. Raises DrError when orca fails."""
     def run(args, timeout=120):
@@ -341,12 +424,17 @@ class OrcaBrowser:
     def fill(self, ref, value):
         self._json(["fill", "--element", ref, "--value", value] + self._p())
 
+    def download(self, ref, path):
+        """Click `ref` (a download control) and save the file it starts to `path`. Returns the saved path."""
+        res = self._json(["download", "--selector", ref, "--path", str(path)] + self._p())
+        return (res.get("path") if isinstance(res, dict) else None) or str(path)
+
     def click_by_name(self, patterns):
         """DOM click on the first button or menu item whose label matches one of `patterns` (tried in
         order). Fallback for when the pointer click that Orca sends does not reach the page
         (observed 2026-11-27 on a fresh Gemini tab). Disabled and aria-disabled targets are skipped."""
         js = ("(function(res){var all=Array.prototype.slice.call(document.querySelectorAll("
-              "'button,[role=button],[role=menuitem],[role=menuitemcheckbox]'));"
+              "'button,[role=button],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]'));"
               "for(var i=0;i<res.length;i++){var re=new RegExp(res[i]);"
               "var b=all.find(function(x){return !x.disabled&&x.getAttribute('aria-disabled')!=='true'&&"
               "re.test((x.getAttribute('aria-label')||x.innerText||'').trim());});"
@@ -412,12 +500,11 @@ class GeminiWebEngine(Engine):
         def probe():
             s = self.browser.snapshot()
             if find_ref(s, "signed_out") and not find_ref(s, "prompt"):
-                raise DrError("Orca's browser is not signed in to Google: sign in at gemini.google.com "
-                              "in Orca's default browser profile, then retry", EXIT_LOGIN)
+                raise DrError(SIGNED_OUT, EXIT_LOGIN)
             return s if find_ref(s, key) else None
         return wait_for(probe, self.step_timeout, self.sleep, self.clock, what=what)
 
-    def _click_until(self, snap, key, done, attempts=3, landed=None, prepare=None, already=None):
+    def _click_until(self, snap, key, done, attempts=3, landed=None, prepare=None, already=None, table=None):
         """Click UI[key] until done(snapshot) holds. Orca's pointer click is sometimes ignored by a
         fresh Gemini tab (observed 2026-11-27), so attempt 1 is the pointer click and the rest are
         DOM clicks by label. A click that landed is never repeated: done() is polled for a few
@@ -429,15 +516,15 @@ class GeminiWebEngine(Engine):
         Returns the snapshot that satisfied done(), or None."""
         for i in range(attempts):
             if i == 0:
-                self.browser.click(find_ref(snap, key))
+                self.browser.click(find_ref(snap, key, table))
             else:
                 snap = self.browser.snapshot()
                 if done(snap) or (landed and landed(snap)):
                     return snap
                 if prepare:
                     snap = prepare(snap)
-                if not (already and already(snap)) and find_ref(snap, key):
-                    self.browser.click_by_name([p for _, p in _spec(key)])
+                if not (already and already(snap)) and find_ref(snap, key, table):
+                    self.browser.click_by_name([p for _, p in _spec(key, table)])
             end = self.clock() + min(self.step_timeout, 8.0)
             while True:
                 snap = self.browser.snapshot()
@@ -450,14 +537,14 @@ class GeminiWebEngine(Engine):
                 self.sleep(1.0)
         return None
 
-    def _open_tools_menu(self, snap):
-        """Open the tools menu and, when the research entry sits under 'More tools', expand that submenu."""
-        snap = (self._click_until(snap, "tools", lambda s: find_ref(s, "deep_research") or find_ref(s, "more_tools"))
-                or self._until("deep_research", "the tools menu entry"))
-        if not find_ref(snap, "deep_research") and find_ref(snap, "more_tools"):
-            snap = (self._click_until(snap, "more_tools", lambda s: find_ref(s, "deep_research"),
-                                      already=lambda s: bool(find_ref(s, "deep_research")))
-                    or self._until("deep_research", "the tools menu entry"))
+    def _open_tools_menu(self, snap, item="deep_research"):
+        """Open the tools menu and, when the entry sits under 'More tools', expand that submenu."""
+        snap = (self._click_until(snap, "tools", lambda s: find_ref(s, item) or find_ref(s, "more_tools"))
+                or self._until(item, "the tools menu entry"))
+        if not find_ref(snap, item) and find_ref(snap, "more_tools"):
+            snap = (self._click_until(snap, "more_tools", lambda s: find_ref(s, item),
+                                      already=lambda s: bool(find_ref(s, item)))
+                    or self._until(item, "the tools menu entry"))
         return snap
 
     def _send(self, snap):
@@ -482,10 +569,13 @@ class GeminiWebEngine(Engine):
         """Set up and submit. Failures before the send click leave nothing in flight, so the whole
         setup is retried once in a fresh tab; a failure from the send click on is never retried
         (a second submit would start a second research run). Every failure leaves a bundle first."""
+        return self._attempts(lambda: self._start(question), question)
+
+    def _attempts(self, fn, question):
         for attempt in range(3):
             self._step, self._sent, self._filled = "open", False, False
             try:
-                return self._start(question)
+                return fn()
             except BaseException as e:
                 bundle = self._write_failure_bundle(e, question)
                 if bundle:
@@ -545,26 +635,30 @@ class GeminiWebEngine(Engine):
             return None
         return d
 
-    def _select_mode(self, snap):
-        """Select the research mode from the open tools menu. The menu can close on a click without the
-        mode toggling, so a retry reopens it first, and a checked item is never clicked again."""
+    def _reopen(self, item, on):
+        """A `prepare` for _click_until on a tools-menu item: reopen the menu when it closed without
+        the item taking (`on` is the key that shows it took)."""
         def reopen(s):
-            if find_ref(s, "deep_research"):
-                return s
-            if find_ref(s, "deep_research_on"):
+            if find_ref(s, item) or find_ref(s, on):
                 return s
             # the menu may still be animating in; look again before treating it as closed
             end = self.clock() + 2.0
             while self.clock() < end:
                 self.sleep(0.5)
                 s = self.browser.snapshot()
-                if find_ref(s, "deep_research") or find_ref(s, "deep_research_on"):
+                if find_ref(s, item) or find_ref(s, on):
                     return s
             if find_ref(s, "tools"):
-                return self._open_tools_menu(s)
+                return self._open_tools_menu(s, item)
             return s
+        return reopen
+
+    def _select_mode(self, snap):
+        """Select the research mode from the open tools menu. The menu can close on a click without the
+        mode toggling, so a retry reopens it first, and a checked item is never clicked again."""
         return self._click_until(snap, "deep_research", lambda s: find_ref(s, "deep_research_on"),
-                                 prepare=reopen, already=lambda s: is_checked(s, "deep_research"))
+                                 prepare=self._reopen("deep_research", "deep_research_on"),
+                                 already=lambda s: is_checked(s, "deep_research"))
 
     def _select_auto_model(self, snap):
         """Switch the composer's model picker to Auto when it shows another model. Returns a fresh snapshot."""
@@ -601,8 +695,7 @@ class GeminiWebEngine(Engine):
         self._step = "prompt box"
         snap = self._until("prompt", "the prompt box")
         if find_ref(snap, "signed_out"):
-            raise DrError("Orca's browser is not signed in to Google: sign in at gemini.google.com "
-                          "in Orca's default browser profile, then retry", EXIT_LOGIN)
+            raise DrError(SIGNED_OUT, EXIT_LOGIN)
         snap = self._select_auto_model(snap)
         if find_ref(snap, "deep_research_on"):
             pass  # Gemini kept the research mode selected from an earlier chat; toggling it would switch it off.
@@ -679,6 +772,228 @@ class GeminiWebEngine(Engine):
 
     def finish(self):
         self.browser.close()
+
+    # ------------------------------------------------------------ images (`dr image`)
+
+    def image_start(self, prompt, aspect=None):
+        """Open a tab, turn on the image tool, type the prompt, pick the ratio and send. Setup is retried
+        once in a fresh tab like start(); nothing is retried from the send click on."""
+        def go():
+            snap = self._image_setup(prompt, aspect)
+            self._step = "send"
+            self._sent = True
+            return self._send(snap)
+        return self._attempts(go, prompt)
+
+    def image_again(self, prompt, aspect=None):
+        """Send the prompt once more in the same conversation (for --n > 1)."""
+        self._step = "prompt box"
+        snap = self._until("prompt", "the prompt box")
+        if not find_ref(snap, "image_on"):
+            raise DrError("the image tool was switched off after the first image", EXIT_API)
+        snap = self._fill_image_prompt(snap, prompt, aspect)
+        self._step = "send"
+        self._click_until(snap, "send", lambda s: bool(find_ref(s, "running") or not prompt_text(s)))
+
+    def _image_setup(self, prompt, aspect):
+        b = self.browser
+        b.open(GEMINI_URL)
+        self._step = "prompt box"
+        snap = self._until("prompt", "the prompt box")
+        if find_ref(snap, "signed_out"):
+            raise DrError(SIGNED_OUT, EXIT_LOGIN)
+        if not find_ref(snap, "image_on"):
+            self._step = "tools menu"
+            snap = self._open_tools_menu(snap, "create_image")
+            self._step = "image tool"
+            if is_checked(snap, "create_image"):
+                snap = self._click_until(snap, "tools", lambda s: not find_ref(s, "create_image")) or snap
+            else:
+                snap = (self._click_until(snap, "create_image", lambda s: find_ref(s, "image_on"),
+                                          prepare=self._reopen("create_image", "image_on"),
+                                          already=lambda s: is_checked(s, "create_image"))
+                        or self._until("image_on", "the image-tool chip (the image tool is not selected)"))
+        return self._fill_image_prompt(snap, prompt, aspect)
+
+    def _fill_image_prompt(self, snap, prompt, aspect):
+        """Type the prompt, then pick the ratio (its button appears only once the box holds text).
+        Returns the snapshot with the send button and records the image and reply counts before the send."""
+        self._step = "fill"
+        self.browser.fill(find_ref(snap, "prompt"), prompt)
+        self._filled = True
+        if aspect:
+            self._step = "aspect"
+            snap = self._until("aspect", "the aspect ratio button")
+
+            def picked(s):
+                return (aspect_label(s) or "").endswith(", " + aspect)
+            if not picked(snap):
+                table = aspect_spec(aspect)
+                menu = self._click_until(snap, "aspect", lambda s: find_ref(s, "item", table))
+                if not menu:
+                    raise DrError("timed out waiting for the aspect ratio menu", EXIT_API)
+                if not self._click_until(menu, "item", picked, table=table):
+                    raise DrError(f"timed out waiting for aspect ratio {aspect} to be selected", EXIT_API)
+        self._step = "send button"
+        snap = self._until("send", "the send button")
+        self._before = (len(find_refs(snap, "image_ready")), len(re.findall(UI["reply_heading"], snap)))
+        return snap
+
+    def wait_image(self, timeout):
+        """Wait until the sent prompt's image is on the page; return that snapshot. A reply that stays
+        without a new image raises EXIT_NOIMAGE (Gemini declined or answered in text)."""
+        self._step = "image"
+        images_before, replies_before = getattr(self, "_before", (0, 0))
+        end, idle = self.clock() + timeout, 0
+        while True:
+            s = self.browser.snapshot()
+            if find_ref(s, "signed_out") and not find_ref(s, "prompt"):
+                raise DrError(SIGNED_OUT, EXIT_LOGIN)
+            m = re.findall(UI["model_status"], s)
+            if m:
+                self.status_model = m[-1]
+            running = find_ref(s, "running")
+            if not running and len(find_refs(s, "image_ready")) > images_before:
+                return s
+            if not running and len(re.findall(UI["reply_heading"], s)) > replies_before:
+                idle += 1
+                if idle >= 3:
+                    raise DrError(f"Gemini answered without an image: {reply_text(s)!r}", EXIT_NOIMAGE)
+            else:
+                idle = 0
+            if self.clock() >= end:
+                raise DrError("timed out waiting for the image", EXIT_API)
+            self.sleep(3.0)
+
+    def _menu_item(self, opener_ref, key, what):
+        """Click `opener_ref`, then wait briefly for UI[key] in the menu it opens; return its ref."""
+        def probe():
+            return find_ref(self.browser.snapshot(), key)
+        for attempt in range(2):
+            self.browser.click(opener_ref)
+            try:
+                return wait_for(probe, min(self.step_timeout, 15.0), self.sleep, self.clock, interval=1.0, what=what)
+            except DrError:
+                if attempt:
+                    raise
+
+    def save_image(self, snap, dest):
+        """Save the newest image through its own Download item (the full-size file) to `dest`."""
+        self._step = "download"
+        more = find_refs(snap, "image_more")
+        if not more:
+            raise DrError("the image has no menu to download it from", EXIT_API)
+        item = self._menu_item(more[-1], "image_download", "the image's download item")
+        path = Path(self.browser.download(item, dest))
+        if not path.is_file() or not path.stat().st_size:
+            raise DrError(f"the download left no file at {path}", EXIT_API)
+        return path
+
+    def read_model_label(self):
+        """(label, source): the model named by the newest response's thinking panel ("Used ..."), else the
+        status line seen while waiting, else (None, None). The panel is closed again. Never raises."""
+        self._step = "model label"
+        try:
+            more = find_refs(self.browser.snapshot(), "response_more")
+            if more:
+                item = self._menu_item(more[-1], "thinking_steps", "the thinking steps item")
+                self.browser.click(item)
+                panel = wait_for(lambda: (lambda s: s if re.search(UI["model_used"], s) else None)(self.browser.snapshot()),
+                                 min(self.step_timeout, 15.0), self.sleep, self.clock, interval=1.0, what="the thinking panel")
+                close = find_ref(panel, "close_panel")
+                if close:
+                    self.browser.click(close)
+                return re.findall(UI["model_used"], panel)[-1], "thinking steps"
+        except DrError:
+            pass
+        status = getattr(self, "status_model", None)
+        return (status, "status line") if status else (None, None)
+
+
+SIGNED_OUT = ("Orca's browser is not signed in to Google: sign in at gemini.google.com "
+              "in Orca's default browser profile, then retry")
+
+
+def reply_text(snapshot, limit=300):
+    """Text of the newest Gemini reply in a snapshot, cut at `limit` characters."""
+    heads = [m.end() for m in re.finditer(UI["reply_heading"], snapshot)]
+    if not heads:
+        return ""
+    texts = re.findall(r'StaticText "((?:[^"\\]|\\.)*)"', snapshot[heads[-1]:])
+    return " ".join(texts)[:limit]
+
+
+def image_targets(out, n):
+    out = Path(out)
+    return [out] if n == 1 else [out.with_name(f"{out.stem}-{i}{out.suffix}") for i in range(1, n + 1)]
+
+
+def final_image_path(path, fmt):
+    """`path`, with its suffix corrected when it does not match the bytes Gemini sent (it sends JPEG)."""
+    ok = (".jpg", ".jpeg") if fmt == "jpeg" else (IMAGE_SUFFIX[fmt],)
+    return path if path.suffix.lower() in ok else path.with_suffix(IMAGE_SUFFIX[fmt])
+
+
+def execute_image(engine, prompt, out, cfg, runs_dir, aspect=None, n=1, log=lambda m: None):
+    """Make n images, save each full-size file with a provenance sidecar `<file>.json`, and keep a run
+    record under the runs dir. Returns the run record."""
+    targets = image_targets(out, n)
+    for t in targets:
+        taken = [p for p in {t} | {t.with_suffix(s) for s in (".png", ".jpg", ".jpeg", ".webp", ".gif")} if p.exists()]
+        if taken:
+            raise DrError(f"refusing to overwrite {taken[0]}", EXIT_USAGE)
+        t.parent.mkdir(parents=True, exist_ok=True)
+    run_id = new_run_id()
+    rdir = run_path(runs_dir, run_id)
+    started = now_iso()
+    cid = engine.image_start(prompt, aspect)
+    url = f"{GEMINI_URL}/{cid}"
+    run = {"run_id": run_id, "kind": "image", "question": prompt, "engine": engine.name,
+           "agent": "gemini-web-image", "interaction_id": cid, "conversation_url": url, "aspect": aspect,
+           "n": n, "started": started, "finished": None, "status": "in_progress", "usage": {},
+           "cost_estimate": None, "raw_path": "", "report_md": "", "citations": [], "images": []}
+    write_json(rdir / "run.json", run)  # conversation id persisted before waiting
+    try:
+        for i, target in enumerate(targets):
+            if i:
+                engine.image_again(prompt, aspect)
+            snap = engine.wait_image(float(cfg.get("image_timeout", 600.0)))
+            part = target.with_name(target.name + ".part")
+            engine.save_image(snap, part)
+            data = part.read_bytes()
+            fmt, w, h = image_info(data)
+            final = final_image_path(target, fmt)
+            if final.exists():
+                raise DrError(f"refusing to overwrite {final}", EXIT_USAGE)
+            os.replace(part, final)
+            if final != target:
+                log(f"Gemini sent {fmt.upper()}; saved as {final}")
+            label, source = engine.read_model_label()
+            sidecar = {"prompt": prompt, "model_label": label, "model_label_source": source,
+                       "conversation_id": cid, "conversation_url": url, "created": now_iso(),
+                       "width": w, "height": h, "format": fmt, "bytes": len(data),
+                       "sha256": hashlib.sha256(data).hexdigest(), "aspect": aspect,
+                       "run_id": run_id, "engine": engine.name, "index": i + 1}
+            write_json(Path(str(final) + ".json"), sidecar)
+            run["images"].append({"path": str(final), "sidecar": str(final) + ".json", "width": w, "height": h,
+                                  "sha256": sidecar["sha256"], "model_label": label})
+            write_json(rdir / "run.json", run)
+        labels = [im["model_label"] for im in run["images"]]
+        run["model_label"] = labels[-1] if labels else None
+        run["model_ok"] = (all(bool(l and re.search(UI["image_model"], l)) for l in labels)
+                           if all(labels) else None)
+        run.update(status="completed", finished=now_iso())
+    except BaseException as e:
+        bundle = engine._write_failure_bundle(e, prompt)
+        if bundle and isinstance(e, DrError):
+            e.bundles = engine.failure_bundles + [str(bundle)]
+        run.update(status="failed", finished=now_iso(), error=str(e),
+                   failure_bundle=str(bundle) if bundle else None)
+        raise
+    finally:
+        write_json(rdir / "run.json", run)
+        engine.finish()
+    return run
 
 
 MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
@@ -1374,6 +1689,13 @@ def build_parser():
     n.add_argument("--no-report", action="store_true", help="add only the confirmed URLs (use after a partial import)")
     n.add_argument("--title", help="title for a new notebook; default is derived from the question")
     sub.add_parser("cost", help="per-run and cumulative usage (legacy runs carry tokens)")
+    im = sub.add_parser("image", help="make an image with Gemini's image tool (Nano Banana) through Orca's browser")
+    im.add_argument("prompt", nargs="?")
+    im.add_argument("--prompt-file")
+    im.add_argument("--out", required=True, help="image file; its suffix follows the format Gemini sends")
+    im.add_argument("--aspect", choices=ASPECTS, help="aspect ratio; default is Gemini's own choice")
+    im.add_argument("--n", type=int, default=1, help="images to make (one prompt each, same conversation); "
+                    "more than one saves <stem>-1, <stem>-2, ...")
     return ap
 
 
@@ -1417,6 +1739,24 @@ def main(argv=None, runner=None, lint=outbound_terms):
             run = execute_run(GeminiWebEngine(cfg, runner=runner, runs_dir=runs_dir), q.strip(), cfg, runs_dir, args.delete_remote, log=log, attach=args.attach)
             print(json.dumps({k: run[k] for k in ("run_id", "status", "usage", "cost_estimate", "raw_path")}))
             return EXIT_OK if run["status"] == "completed" else EXIT_FAIL
+        if args.cmd == "image":
+            p = Path(args.prompt_file).read_text() if args.prompt_file else args.prompt
+            if not p or not p.strip():
+                raise DrError("give a prompt or --prompt-file", EXIT_USAGE)
+            if not 1 <= args.n <= 8:
+                raise DrError("--n must be 1 to 8", EXIT_USAGE)
+            if cfg["engine"] != "gemini-web":
+                raise DrError(f"unknown engine: {cfg['engine']}", EXIT_USAGE)
+            hits = lint(p.strip())
+            if hits:
+                raise DrError(f"prompt contains crucible registry terms: {', '.join(map(str, hits))}", EXIT_FAIL)
+            eng = GeminiWebEngine(cfg, runner=runner, runs_dir=runs_dir)
+            run = execute_image(eng, p.strip(), Path(args.out), cfg, runs_dir, args.aspect, args.n, log=log)
+            print(json.dumps({k: run.get(k) for k in ("run_id", "status", "model_label", "model_ok",
+                                                      "conversation_url", "images")}))
+            if run["model_ok"] is None:
+                log("dr: the UI did not name the model for this image (see model_label in the sidecar)")
+            return EXIT_FAIL if run["model_ok"] is False else EXIT_OK
         if args.cmd == "audit":
             run, rdir = load_run(runs_dir, args.run_id)
             if run["status"] != "completed":
