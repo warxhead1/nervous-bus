@@ -108,40 +108,106 @@ def tail(s: str, n: int = 600) -> str:
 
 # ---------------------------------------------------------------- ref
 
+def describe_inputs(images: list[str]) -> list[dict]:
+    """Validate each --image and describe it as a parents entry named input_NN.png.
+
+    The hash is of the caller's file, so a caller can match it to its own render."""
+    inputs = []
+    for i, raw in enumerate(images, 1):
+        src = Path(raw).resolve()
+        if not src.is_file():
+            raise Fail(f"input image not found: {src}", EXIT_USAGE)
+        try:
+            w, h = check_png(src)
+        except Fail as e:
+            raise Fail(f"input image is not a usable PNG: {e}", EXIT_USAGE)
+        inputs.append({"id": f"input_{i:02d}.png", "kind": "input image", "source": str(src),
+                       "ai_generated": False, "sha256": "sha256:" + sha256(src), "width": w, "height": h})
+    return inputs
+
+
+def stage_inputs(inputs: list[dict], out: Path) -> None:
+    """Copy each input into out under its fixed name, where agy reads from its working directory."""
+    for i in inputs:
+        dest = out / i["id"]
+        if Path(i["source"]) != dest.resolve():
+            shutil.copyfile(i["source"], dest)
+
+
+def ref_prompt(prompt: str, name: str, inputs: list[dict]) -> str:
+    """The text agy gets: the caller's prompt, the input names, and the output name."""
+    parts = [prompt]
+    if inputs:
+        names = ", ".join(i["id"] for i in inputs)
+        parts.append(f"Input images in the current directory: {names}. Read them and base the image on "
+                     f"them as the instructions above say. Do not change the input files.")
+    parts.append(f"Generate one image and save it as {name} in the current directory. "
+                 f"Do not create any other file.")
+    return "\n\n".join(parts)
+
+
 def cmd_ref(a) -> int:
     pf, out = Path(a.prompt_file).resolve(), Path(a.out).resolve()
     if not pf.is_file():
         raise Fail(f"prompt file not found: {pf}", EXIT_USAGE)
     if a.n < 1:
         raise Fail("--n must be at least 1", EXIT_USAGE)
+    if a.retries < 0:
+        raise Fail("--retries must be 0 or more", EXIT_USAGE)
     prompt = pf.read_text(encoding="utf-8").strip()
     if not prompt:
         raise Fail("prompt file is empty", EXIT_USAGE)
+    inputs = describe_inputs(a.image)
     agy = shutil.which("agy")
     if not agy:
         raise Fail("agy not found on PATH", EXIT_UNREACHABLE)
     out.mkdir(parents=True, exist_ok=True)
+    stage_inputs(inputs, out)
 
-    def one(i: int):
-        name = f"ref_{i:02d}.png"
-        full = (f"{prompt}\n\nGenerate one image and save it as {name} in the current directory. "
-                f"Do not create any other file.")
-        rc, so, se, to, secs = run_tool([agy, "-p", full, "--model", a.model], a.timeout, cwd=out)
-        return name, rc, so, se, to, secs
+    names = [f"ref_{i:02d}.png" for i in range(1, a.n + 1)]
+    runs = {n: {"attempts": 0, "seconds": 0.0, "error": None, "size": None, "retry": False} for n in names}
 
-    with ThreadPoolExecutor(max_workers=a.n) as ex:
-        results = list(ex.map(one, range(1, a.n + 1)))
-
-    files, errors = [], []
-    for name, rc, so, se, to, secs in results:
-        path = out / name
+    def attempt(name: str) -> None:
+        """One agy run for one image. A file left by an earlier run never counts as this run's."""
+        r, path = runs[name], out / name
+        path.unlink(missing_ok=True)
+        rc, so, se, to, secs = run_tool([agy, "-p", ref_prompt(prompt, name, inputs), "--model", a.model],
+                                        a.timeout, cwd=out)
+        r["attempts"] += 1
+        r["seconds"] = round(r["seconds"] + secs, 2)
+        r.update(agy_exit=rc, stderr_tail=tail(se), stdout_tail=tail(so), error=None, size=None, retry=False)
         try:
             if to:
                 raise Fail(f"{name}: agy timed out after {a.timeout}s")
-            w, h = check_png(path)
-            files.append({"file": name, "sha256": sha256(path), "width": w, "height": h, "seconds": secs})
+            r["size"] = check_png(path)
         except Fail as e:
-            errors.append({"file": name, "reason": str(e), "agy_exit": rc, "stderr_tail": tail(se)})
+            r["error"] = str(e)
+            # A run that exits without a valid file is worth another try. A timeout is not:
+            # the backend was slow or stuck, and a retry would only repeat the wait.
+            r["retry"] = not to
+
+    with ThreadPoolExecutor(max_workers=a.n) as ex:
+        list(ex.map(attempt, names))
+    for name in names:
+        while runs[name]["error"] and runs[name]["retry"] and runs[name]["attempts"] <= a.retries:
+            print(f"forge: {name}: {runs[name]['error']}; retry {runs[name]['attempts']} of {a.retries}",
+                  file=sys.stderr, flush=True)
+            attempt(name)
+
+    files, errors = [], []
+    for name in names:
+        r = runs[name]
+        if r["error"]:
+            errors.append({"file": name, "reason": r["error"], "agy_exit": r["agy_exit"],
+                           "stderr_tail": r["stderr_tail"], "stdout_tail": r["stdout_tail"],
+                           "attempts": r["attempts"]})
+            continue
+        w, h = r["size"]
+        entry = {"file": name, "sha256": sha256(out / name), "width": w, "height": h,
+                 "seconds": r["seconds"], "attempts": r["attempts"]}
+        if inputs:
+            entry["same_size_as_input"] = {i["id"]: (i["width"], i["height"]) == (w, h) for i in inputs}
+        files.append(entry)
     sidecar = {
         "tool": "agy",
         "model": a.model,
@@ -149,10 +215,12 @@ def cmd_ref(a) -> int:
         "ai_generated": True,
         "player_facing": False,
         "files": {f["file"]: f["sha256"] for f in files},
+        "attempts": {n: runs[n]["attempts"] for n in names},
+        "parents": inputs,
     }
     (out / "asset.json").write_text(json.dumps(sidecar, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     res = {"ok": not errors, "out": str(out), "asset_json": str(out / "asset.json"),
-           "files": files, "errors": errors}
+           "files": files, "errors": errors, "inputs": inputs}
     return emit(res, EXIT_OK if not errors else EXIT_NEGATIVE)
 
 
@@ -381,7 +449,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--out", required=True)
     r.add_argument("--n", type=int, default=1)
     r.add_argument("--model", default=DEFAULT_MODEL)
-    r.add_argument("--timeout", type=float, default=600, help="seconds per image")
+    r.add_argument("--timeout", type=float, default=600, help="seconds per agy run")
+    r.add_argument("--retries", type=int, default=2,
+                   help="extra serial runs for an image that is missing or invalid (not for a timeout)")
+    r.add_argument("--image", action="append", default=[], metavar="PATH",
+                   help="PNG for the prompt to edit or build on; repeatable")
     b = sub.add_parser("blend", help="run a bpy script headless, then render the review sheet")
     b.add_argument("--script", required=True)
     b.add_argument("--out", required=True)
