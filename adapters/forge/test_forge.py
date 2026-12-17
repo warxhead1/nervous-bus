@@ -35,20 +35,43 @@ def png(w=4, h=3):
 """
 
 FAKE_AGY = "#!/usr/bin/env python3\n" + PNG_HELPER + r"""
-import os, re, sys, time
+import json, os, re, struct, sys, time
 mode = os.environ.get("FAKE_AGY_MODE", "ok")
 prompt = sys.argv[sys.argv.index("-p") + 1]
 name = re.search(r"save it as (\S+) in", prompt).group(1)
+t0 = time.time()
+state = os.environ.get("FAKE_AGY_STATE")
+call = 1
+if state:  # one counter per image, so parallel first calls never share a file
+    os.makedirs(state, exist_ok=True)
+    counter = os.path.join(state, name)
+    call = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+    open(counter, "w").write(str(call))
 if mode == "timeout":
     time.sleep(30)
-elif mode == "missing" and name == "ref_02.png":
+elif mode == "never" or (mode == "missing" and name == "ref_02.png"):
     pass
+elif mode == "miss_first" and call == 1:
+    time.sleep(0.2)
+elif mode == "bad_first" and call == 1:
+    open(name, "wb").write(b"not a png at all")
 elif mode == "bad":
     open(name, "wb").write(b"not a png at all")
 elif mode == "truncated":
     open(name, "wb").write(png()[:-20])
+elif mode in ("copy_size", "resize"):
+    w, h = struct.unpack(">II", open("input_01.png", "rb").read()[16:24])
+    open(name, "wb").write(png(w + (mode == "resize"), h))
 else:
     open(name, "wb").write(png())
+log = os.environ.get("FAKE_AGY_LOG")
+if log:
+    rec = {"name": name, "call": call, "t0": t0, "t1": time.time(), "prompt": prompt,
+           "model": sys.argv[sys.argv.index("--model") + 1], "argv": sys.argv[1:],
+           "cwd_files": sorted(os.listdir("."))}
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    os.write(fd, (json.dumps(rec) + "\n").encode())
+    os.close(fd)
 """
 
 FAKE_BLENDER = "#!/usr/bin/env python3\n" + PNG_HELPER + r"""
@@ -131,6 +154,152 @@ def test_ref_missing_file(env, prompt, tmp_path):
     assert rc == 1 and not j["ok"]
     assert j["errors"][0]["file"] == "ref_02.png" and "missing" in j["errors"][0]["reason"]
     assert [f["file"] for f in j["files"]] == ["ref_01.png"]
+
+
+def calls(env):
+    return [json.loads(line) for line in Path(env["FAKE_AGY_LOG"]).read_text().splitlines()]
+
+
+@pytest.fixture()
+def logged(env, tmp_path):
+    env["FAKE_AGY_LOG"] = str(tmp_path / "agy.log")
+    env["FAKE_AGY_STATE"] = str(tmp_path / "agy-state")
+    return env
+
+
+def test_ref_retries_an_image_agy_did_not_write(logged, prompt, tmp_path):
+    logged["FAKE_AGY_MODE"] = "miss_first"
+    out = tmp_path / "refs"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out, "--n", 3)
+    assert rc == 0 and j["ok"] and j["errors"] == []
+    assert [(x["file"], x["attempts"]) for x in j["files"]] == [(f"ref_0{i}.png", 2) for i in (1, 2, 3)]
+    assert json.loads((out / "asset.json").read_text())["attempts"] == {f"ref_0{i}.png": 2 for i in (1, 2, 3)}
+    retries = sorted((c for c in calls(logged) if c["call"] == 2), key=lambda c: c["t0"])
+    assert len(retries) == 3
+    assert all(a["t1"] <= b["t0"] for a, b in zip(retries, retries[1:])), "retries must run one at a time"
+
+
+def test_ref_retries_an_invalid_png(logged, prompt, tmp_path):
+    logged["FAKE_AGY_MODE"] = "bad_first"
+    out = tmp_path / "refs"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out)
+    assert rc == 0 and j["files"][0]["attempts"] == 2
+    assert f.check_png(out / "ref_01.png") == (4, 3)
+
+
+@pytest.mark.parametrize("retries,attempts", [(0, 1), (1, 2), (2, 3), (4, 5)])
+def test_ref_stops_after_its_retries(logged, prompt, tmp_path, retries, attempts):
+    logged["FAKE_AGY_MODE"] = "missing"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--n", 2,
+                     "--retries", retries)
+    assert rc == 1 and not j["ok"]
+    assert [(e["file"], e["attempts"]) for e in j["errors"]] == [("ref_02.png", attempts)]
+    assert [x["attempts"] for x in j["files"]] == [1]
+    assert sum(c["name"] == "ref_02.png" for c in calls(logged)) == attempts
+    assert json.loads((tmp_path / "r" / "asset.json").read_text())["attempts"]["ref_02.png"] == attempts
+
+
+def test_ref_default_is_two_retries(logged, prompt, tmp_path):
+    logged["FAKE_AGY_MODE"] = "never"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r")
+    assert rc == 1 and j["errors"][0]["attempts"] == 3
+
+
+def test_ref_never_retries_a_timeout(logged, prompt, tmp_path):
+    logged["FAKE_AGY_MODE"] = "timeout"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--timeout", 1)
+    assert rc == 1 and j["errors"][0]["attempts"] == 1
+
+
+def test_ref_a_file_from_an_earlier_run_is_not_this_runs(logged, prompt, tmp_path):
+    out = tmp_path / "refs"
+    forge(logged, "ref", "--prompt-file", prompt, "--out", out)
+    logged["FAKE_AGY_MODE"] = "never"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out, "--retries", 0)
+    assert rc == 1 and j["files"] == [] and not (out / "ref_01.png").exists()
+
+
+def test_ref_a_miss_keeps_the_agy_stdout(logged, prompt, tmp_path):
+    logged["FAKE_AGY_MODE"] = "never"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--retries", 0)
+    assert rc == 1 and "stdout_tail" in j["errors"][0] and j["errors"][0]["agy_exit"] == 0
+
+
+def test_ref_rejects_negative_retries(env, prompt, tmp_path):
+    rc, _, _ = forge(env, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--retries", -1)
+    assert rc == 2
+
+
+def render(path: Path, w=5, h=4) -> Path:
+    ns: dict = {}
+    exec(PNG_HELPER, ns)
+    path.write_bytes(ns["png"](w, h))
+    return path
+
+
+def test_ref_image_reaches_agy_and_asset_json(logged, prompt, tmp_path):
+    import hashlib
+    src = render(tmp_path / "blockout.png", 5, 4)
+    out = tmp_path / "refs"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out, "--n", 2, "--image", src)
+    assert rc == 0 and j["ok"]
+    want = "sha256:" + hashlib.sha256(src.read_bytes()).hexdigest()
+    assert [(i["id"], i["sha256"], i["width"], i["height"], i["source"]) for i in j["inputs"]] == [
+        ("input_01.png", want, 5, 4, str(src))]
+    assert json.loads((out / "asset.json").read_text())["parents"] == j["inputs"]
+    assert (out / "input_01.png").read_bytes() == src.read_bytes()
+    for c in calls(logged):
+        assert "input_01.png" in c["cwd_files"], "agy reads the input from its working directory"
+        assert "input_01.png" in c["prompt"] and "crate" in c["prompt"]
+        assert f"save it as {c['name']} in" in c["prompt"]
+
+
+def test_ref_image_is_repeatable_and_ordered(logged, prompt, tmp_path):
+    a, b = render(tmp_path / "a.png", 3, 3), render(tmp_path / "b.png", 6, 2)
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--image", a, "--image", b)
+    assert rc == 0
+    assert [(i["id"], i["source"], i["width"]) for i in j["inputs"]] == [
+        ("input_01.png", str(a), 3), ("input_02.png", str(b), 6)]
+    c = calls(logged)[0]
+    assert "input_01.png, input_02.png" in c["prompt"] and {"input_01.png", "input_02.png"} <= set(c["cwd_files"])
+
+
+@pytest.mark.parametrize("mode,same", [("copy_size", True), ("resize", False)])
+def test_ref_image_reports_whether_the_output_kept_the_input_size(logged, prompt, tmp_path, mode, same):
+    logged["FAKE_AGY_MODE"] = mode
+    src = render(tmp_path / "in.png", 5, 4)
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", tmp_path / "r", "--image", src)
+    assert rc == 0
+    x = j["files"][0]
+    assert x["same_size_as_input"] == {"input_01.png": same}
+    assert (x["width"], x["height"]) == ((5, 4) if same else (6, 4))
+
+
+def test_ref_without_an_image_names_no_input(logged, prompt, tmp_path):
+    out = tmp_path / "refs"
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out)
+    assert rc == 0 and j["inputs"] == [] and "same_size_as_input" not in j["files"][0]
+    assert json.loads((out / "asset.json").read_text())["parents"] == []
+    c = calls(logged)[0]
+    assert "Input images" not in c["prompt"] and c["cwd_files"] == ["ref_01.png"]
+
+
+def test_ref_image_in_the_out_dir_is_not_copied_onto_itself(logged, prompt, tmp_path):
+    out = tmp_path / "refs"
+    out.mkdir()
+    src = render(out / "input_01.png")
+    rc, j, _ = forge(logged, "ref", "--prompt-file", prompt, "--out", out, "--image", src)
+    assert rc == 0 and j["inputs"][0]["source"] == str(src)
+
+
+def test_ref_missing_or_bad_image_is_usage_and_runs_nothing(logged, prompt, tmp_path):
+    notpng = tmp_path / "x.png"
+    notpng.write_bytes(b"not a png")
+    out = tmp_path / "refs"
+    for bad in (tmp_path / "nope.png", notpng):
+        rc, j, err = forge(logged, "ref", "--prompt-file", prompt, "--out", out, "--image", bad)
+        assert rc == 2 and not j["ok"] and "input image" in j["reason"]
+    assert not out.exists() and not Path(logged["FAKE_AGY_LOG"]).exists()
 
 
 @pytest.mark.parametrize("mode", ["bad", "truncated"])
