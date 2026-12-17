@@ -340,6 +340,86 @@ def _worktree_saved(worktree: str) -> tuple[bool, bool]:
     return status is not None and not status.strip(), bool(remotes and remotes.strip())
 
 
+FETCH_TIMEOUT_S = 120
+
+
+def _git(path: str, *args: str, timeout: float = 20) -> tuple[int, str]:
+    """Run git in `path`. Returns (returncode, stdout); returncode -1 on spawn error or timeout."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", path, *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return proc.returncode, proc.stdout
+
+
+def _fetch_origin(path: str) -> str:
+    """Fetch origin in `path`. Returns "" on success, else the failure text."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", path, "fetch", "origin", "--quiet"],
+            capture_output=True,
+            text=True,
+            timeout=FETCH_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return f"timed out after {FETCH_TIMEOUT_S}s"
+    except OSError as exc:
+        return str(exc)
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+    return ""
+
+
+def _default_ref(path: str) -> str:
+    """The remote default branch as `origin/<name>`, or "" when it cannot be resolved."""
+    rc, out = _git(path, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    if rc == 0 and out.strip().startswith("origin/"):
+        return out.strip()
+    for cand in ("origin/main", "origin/master"):
+        if _git(path, "rev-parse", "--verify", "-q", f"refs/remotes/{cand}")[0] == 0:
+            return cand
+    return ""
+
+
+def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
+    """Return (branch, reason). An empty reason means the worktree is safe to remove:
+    a git worktree, clean (untracked files included), on a non-default branch that exists on
+    origin, with HEAD already an ancestor of the default branch. Call after fetching origin."""
+    if not worktree or not Path(worktree).is_dir() or not Path(worktree, ".git").exists():
+        return "", "directory is missing or not a git worktree"
+    rc, out = _git(worktree, "status", "--porcelain")
+    if rc != 0:
+        return "", "git status failed"
+    if out.strip():
+        return "", "worktree is dirty (uncommitted or untracked files)"
+    rc, out = _git(worktree, "symbolic-ref", "-q", "--short", "HEAD")
+    branch = out.strip()
+    if rc != 0 or not branch:
+        return "", "HEAD is detached"
+    if not default_ref:
+        return branch, "cannot resolve the default branch"
+    if f"origin/{branch}" == default_ref:
+        return branch, "branch is the default branch"
+    if _git(worktree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")[0] != 0:
+        return branch, "branch is not on origin (never pushed)"
+    rc, _ = _git(worktree, "merge-base", "--is-ancestor", "HEAD", default_ref)
+    if rc != 0:
+        return branch, f"not merged: HEAD is not an ancestor of {default_ref}"
+    return branch, ""
+
+
+def _remove_worktree(worktree: str) -> str:
+    """Remove a worktree through Orca, never forced, branch kept. Returns "" or the reason it stayed."""
+    try:
+        run_orca(["worktree", "rm", "--worktree", f"path:{worktree}", "--json"])
+    except OrcaCommandError as exc:
+        return f"orca refused: {exc}"
+    return ""
+
+
 def _terminal_screen(terminal: str) -> str:
     if not terminal:
         return ""
@@ -437,6 +517,14 @@ def cmd_start(ns: argparse.Namespace) -> int:
             f"(register with: orca repo add --path {repo_path} --kind git)"
         )
 
+    fetch_err = _fetch_origin(repo_path)
+    if fetch_err:
+        raise OrcaCommandError(f"git fetch origin failed in {repo_path}: {fetch_err}")
+    rc, base_out = _git(repo_path, "rev-parse", ns.base)
+    base_sha = base_out.strip() if rc == 0 else ""
+    if not base_sha:
+        raise OrcaCommandError(f"base ref {ns.base} does not resolve in {repo_path}")
+
     run_res = run_orca(["orchestration", "run-create", "--objective", objective, "--json"])
     run_id = str(
         run_res.get("runId")
@@ -489,6 +577,7 @@ def cmd_start(ns: argparse.Namespace) -> int:
             "terminal": terminal,
             "worktree": worktree,
             "branch": branch,
+            "base_sha": base_sha,
         }
     )
     return EXIT_OK
@@ -734,18 +823,121 @@ def cmd_release(ns: argparse.Namespace) -> int:
     else:
         reason = _close_terminal(terminal)
 
-    _emit(
-        {
-            "run": ns.run,
-            "terminal": terminal,
-            "worktree": worktree,
-            "clean": clean,
-            "pushed": pushed,
-            "closed": reason == "",
-            "reason": reason,
-        }
-    )
+    removed = False
+    if reason:
+        remove_reason = "terminal not closed"
+    elif ns.keep_worktree:
+        remove_reason = "--keep-worktree"
+    else:
+        remove_reason = _release_remove(worktree)
+        removed = remove_reason == ""
+
+    out: dict[str, Any] = {
+        "run": ns.run,
+        "terminal": terminal,
+        "worktree": worktree,
+        "clean": clean,
+        "pushed": pushed,
+        "closed": reason == "",
+        "reason": reason,
+        "removed": removed,
+    }
+    if not removed:
+        out["remove_reason"] = remove_reason
+    _emit(out)
     return EXIT_OK if reason == "" else EXIT_NEGATIVE
+
+
+def _release_remove(worktree: str) -> str:
+    """Remove a released lane's worktree when it is merged and clean. Returns "" or why it stayed."""
+    if not worktree or not Path(worktree).is_dir():
+        return "directory is missing or not a git worktree"
+    err = _fetch_origin(worktree)
+    if err:
+        return f"git fetch origin failed: {err}"
+    _, reason = _removal_blocker(worktree, _default_ref(worktree))
+    if reason:
+        return reason
+    return _remove_worktree(worktree)
+
+
+def cmd_reap(ns: argparse.Namespace) -> int:
+    repos_res = run_orca(["repo", "list", "--json"])
+    repos = {
+        str(r.get("id")): r for r in (repos_res.get("repos") or []) if isinstance(r, dict) and r.get("id")
+    }
+    wl = run_orca(["worktree", "list", "--json"])
+    worktrees = [w for w in (wl.get("worktrees") or []) if isinstance(w, dict)]
+
+    only = os.path.realpath(ns.repo) if ns.repo else ""
+    by_repo: dict[str, list[dict[str, Any]]] = {}
+    for wt in worktrees:
+        by_repo.setdefault(str(wt.get("repoId") or ""), []).append(wt)
+
+    candidates: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    scanned = 0
+    for repo_id, group in by_repo.items():
+        repo = repos.get(repo_id) or {}
+        repo_path = str(repo.get("path") or "")
+        if not repo_path:
+            for wt in group:
+                skipped.append({"path": str(wt.get("path") or ""), "branch": "", "rule": "repo is not registered in Orca"})
+            continue
+        if only and os.path.realpath(repo_path) != only:
+            continue
+        fetched = False
+        fetch_err = ""
+        default_ref = ""
+        for wt in group:
+            scanned += 1
+            path = str(wt.get("path") or "")
+            entry = {"repo": repo_path, "path": path}
+            if str(repo.get("kind") or "git") != "git":
+                skipped.append({**entry, "rule": "folder workspace"})
+                continue
+            if wt.get("isMainWorktree") or os.path.realpath(path) == os.path.realpath(repo_path):
+                skipped.append({**entry, "rule": "primary checkout"})
+                continue
+            if not Path(path).is_dir() or not Path(path, ".git").exists():
+                skipped.append({**entry, "rule": "directory is missing or not a git worktree"})
+                continue
+            if not fetched:
+                fetched = True
+                fetch_err = _fetch_origin(repo_path)
+                default_ref = "" if fetch_err else _default_ref(repo_path)
+            if fetch_err:
+                skipped.append({**entry, "rule": f"git fetch origin failed: {fetch_err}"})
+                continue
+            branch, blocker = _removal_blocker(path, default_ref)
+            if blocker:
+                skipped.append({**entry, "branch": branch, "rule": blocker})
+                continue
+            candidates.append(
+                {**entry, "branch": branch, "reason": f"clean, {branch} is on origin, HEAD is merged into {default_ref}"}
+            )
+
+    removed: list[dict[str, str]] = []
+    if ns.apply:
+        for cand in candidates:
+            why = _remove_worktree(cand["path"])
+            if why:
+                skipped.append({"repo": cand["repo"], "path": cand["path"], "branch": cand["branch"], "rule": why})
+            else:
+                removed.append(cand)
+
+    out: dict[str, Any] = {
+        "apply": bool(ns.apply),
+        "scanned": scanned,
+        "candidates": candidates,
+        "skipped": skipped,
+    }
+    if ns.apply:
+        out["removed"] = removed
+    if wl.get("truncated"):
+        out["warning"] = "orca truncated the worktree list"
+    _emit(out)
+    return EXIT_OK
 
 
 def build_parser() -> _NeonArgParser:
@@ -790,7 +982,7 @@ def build_parser() -> _NeonArgParser:
     p_status.set_defaults(func=cmd_status)
 
     p_release = sub.add_parser(
-        "release", help="Close the terminal of a worker that will not report; the worktree and branch stay"
+        "release", help="Close the terminal of a worker that will not report; remove its worktree when merged and clean"
     )
     p_release.add_argument("run", help="Orca run ID")
     p_release.add_argument(
@@ -798,7 +990,20 @@ def build_parser() -> _NeonArgParser:
         action="store_true",
         help="Close even when the worktree is dirty or its HEAD is on no remote branch",
     )
+    p_release.add_argument(
+        "--keep-worktree",
+        action="store_true",
+        help="Do not remove the worktree even when it is clean and merged",
+    )
     p_release.set_defaults(func=cmd_release)
+
+    p_reap = sub.add_parser(
+        "reap",
+        help="Remove Orca worktrees whose branch is pushed and merged and that are clean (dry run unless --apply)",
+    )
+    p_reap.add_argument("--repo", default=None, help="Limit to the repo at this path")
+    p_reap.add_argument("--apply", action="store_true", help="Remove the candidates (default: only list them)")
+    p_reap.set_defaults(func=cmd_reap)
 
     return parser
 

@@ -27,10 +27,12 @@ Every command emits one JSON object on stdout and writes diagnostics to stderr. 
 
 Creates a dedicated Orca run (`orca orchestration run-create`) and launches one worker on a new top-level worktree (`orca orchestration worker-start --worktree new-top-level --run <run>`).
 
+Before it starts the worker, `start` runs `git -C <repo> fetch origin --quiet`, because Orca resolves `--base` from local refs without fetching and a stale `origin/main` put a lane two PRs behind. A failed fetch is an error naming the repo, and no lane starts. `base_sha` is what `--base` resolved to.
+
 Output:
 
 ```json
-{"run": "run_abc123", "dispatch": "ctx_def456", "terminal": "term_789", "worktree": "/path/to/worktree", "branch": "neon-task"}
+{"run": "run_abc123", "dispatch": "ctx_def456", "terminal": "term_789", "worktree": "/path/to/worktree", "branch": "neon-task", "base_sha": "0123abc..."}
 ```
 
 ### `wait`
@@ -68,13 +70,19 @@ Reads `worker-list --run <run>` and `check --run <run> --peek --full` so the cal
 
 ### `release`
 
-Closes the terminal of a worker that will not report, for example one stalled on quota after its last push. It first checks the worktree: no uncommitted change, and `HEAD` on a remote branch. If either check fails it closes nothing and exits `1`. `--unsaved` closes anyway. No file is touched in either case.
+Closes the terminal of a worker that will not report, for example one stalled on quota after its last push. It first checks the worktree: no uncommitted change, and `HEAD` on a remote branch. If either check fails it closes nothing and exits `1`. `--unsaved` closes anyway.
+
+After the close it fetches origin in the worktree and removes the worktree with `orca worktree rm --worktree path:<p> --json` (never `--force`, never `--delete-branch`) when all of these hold: clean including untracked files, a non-default branch that exists on origin, and `HEAD` an ancestor of origin's default branch. Otherwise it keeps the worktree and says why in `remove_reason` (not merged yet, dirty, never pushed, or Orca refused because a session is live). A lane released before its PR merges keeps its worktree and `reap` collects it later. `--keep-worktree` skips removal.
 
 Output:
 
 ```json
-{"run": "run_abc123", "terminal": "term_789", "worktree": "/path/to/worktree", "clean": true, "pushed": true, "closed": true, "reason": ""}
+{"run": "run_abc123", "terminal": "term_789", "worktree": "/path/to/worktree", "clean": true, "pushed": true, "closed": true, "reason": "", "removed": true}
 ```
+
+### `reap`
+
+`neon-run reap [--repo PATH] [--apply]` walks `orca worktree list --json` and fetches each repo once. Without `--apply` it prints JSON and removes nothing: `candidates` (each with the `reason` it qualifies) and `skipped` (each with the `rule` it failed). A worktree is a candidate only when it is not the primary checkout or a folder workspace, its directory is a git worktree, `git status --porcelain` is empty, its branch is not the default branch and exists on origin, and `HEAD` is an ancestor of `origin/<default>`. With `--apply` each candidate is removed by its own `orca worktree rm --worktree path:<p> --json` call, never forced; an Orca refusal (a live terminal or agent session) moves it to `skipped`, and `removed` lists the rest. `--repo` limits the run to the repo at that path.
 
 ## Using with a Claude Code workflow
 
