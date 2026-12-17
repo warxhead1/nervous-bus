@@ -124,8 +124,8 @@ def env(tmp_path, monkeypatch):
     return e
 
 
-def forge(env, *args):
-    r = subprocess.run([str(CLI), *map(str, args)], env=env, capture_output=True, text=True, timeout=60)
+def forge(env, *args, limit=60):
+    r = subprocess.run([str(CLI), *map(str, args)], env=env, capture_output=True, text=True, timeout=limit)
     return r.returncode, json.loads(r.stdout) if r.stdout.strip() else None, r.stderr
 
 
@@ -442,7 +442,8 @@ def test_live_cube(tmp_path):
     s.write_text(CUBE)
     out = tmp_path / "cube"
     e = dict(os.environ)
-    rc, j, err = forge(e, "blend", "--script", s, "--out", out, "--timeout", 240)
+    # real Blender takes minutes on a loaded host: the harness limit must exceed forge's own two 240 s runs
+    rc, j, err = forge(e, "blend", "--script", s, "--out", out, "--timeout", 240, limit=600)
     assert rc == 0, (j, err)
     assert j["polycount"] == 12
     assert j["bounds"]["extent"] == pytest.approx([2, 2, 2], abs=1e-3)
@@ -450,7 +451,7 @@ def test_live_cube(tmp_path):
     refs = tmp_path / "refs"
     refs.mkdir()
     shutil.copy(out / "views" / "color_front.png", refs / "ref_01.png")
-    rc, j, err = forge(e, "compare", out / "sheet.png", refs)
+    rc, j, err = forge(e, "compare", out / "sheet.png", refs, limit=300)
     assert rc == 0, (j, err)
 
 
@@ -547,8 +548,9 @@ def _png():
 
 def test_probe_default_opener_runs_against_device_file(probe_env, tmp_path):
     del probe_env["FORGE_GPU_PROBE_CMD"]
-    _run(probe_env, _blend_args(tmp_path))
-    assert Path(probe_env["calls"]).exists()
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "60"  # this test needs the real python child to finish, even on a loaded host
+    r = _run(probe_env, _blend_args(tmp_path))
+    assert Path(probe_env["calls"]).exists(), r.stderr
 
 
 def test_probe_default_opener_failure_blocks_blender(probe_env, tmp_path):
@@ -605,6 +607,23 @@ def test_probe_timeout_kills_killable_child(probe_env, tmp_path):
     pytest.fail("probe child still alive after timeout")
 
 
+def until_waiting_for_lock(p, timeout=120):
+    """Read the child's stderr until forge says it is waiting; return what it printed.
+
+    A fixed sleep cannot tell a child that is waiting from one still starting up on a loaded host."""
+    import select
+    import time
+    said, deadline = "", time.monotonic() + timeout
+    while "waiting for another forge render" not in said:
+        left = deadline - time.monotonic()
+        assert left > 0 and p.poll() is None, f"forge never reported waiting for the lock: {said!r}"
+        if select.select([p.stderr], [], [], min(left, 1.0))[0]:
+            line = p.stderr.readline()
+            assert line, f"forge exited without waiting for the lock: {said!r}"
+            said += line
+    return said
+
+
 def test_a_second_render_waits_for_the_gpu_lock(probe_env, tmp_path):
     import fcntl
     import time
@@ -613,14 +632,15 @@ def test_a_second_render_waits_for_the_gpu_lock(probe_env, tmp_path):
     p = subprocess.Popen([str(CLI), *map(str, _blend_args(tmp_path))], env=probe_env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(1.5)
+        said = until_waiting_for_lock(p)
+        time.sleep(0.5)
         assert p.poll() is None, "blend ran while another render held the lock"
         assert not Path(probe_env["calls"]).exists()
     finally:
         fcntl.flock(held, fcntl.LOCK_UN)
         held.close()
-    _, err = p.communicate(timeout=30)
-    assert "waiting for another forge render" in err
+    _, err = p.communicate(timeout=60)
+    assert "waiting for another forge render" in said + err
     assert Path(probe_env["calls"]).exists()
 
 
@@ -669,11 +689,12 @@ def test_compare_also_waits_for_the_gpu_lock(probe_env, tmp_path):
     p = subprocess.Popen([str(CLI), "compare", str(sheet), str(refs)], env=probe_env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(1.5)
+        said = until_waiting_for_lock(p)
+        time.sleep(0.5)
         assert p.poll() is None, "compare ran while another render held the lock"
         assert not Path(probe_env["calls"]).exists()
     finally:
         held.close()
-    _, err = p.communicate(timeout=30)
-    assert "waiting for another forge render" in err
+    _, err = p.communicate(timeout=60)
+    assert "waiting for another forge render" in said + err
     assert Path(probe_env["calls"]).exists()
