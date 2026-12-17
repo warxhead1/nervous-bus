@@ -72,7 +72,7 @@ Reads `worker-list --run <run>` and `check --run <run> --peek --full` so the cal
 
 Closes the terminal of a worker that will not report, for example one stalled on quota after its last push. It first checks the worktree: no uncommitted change, and `HEAD` on a remote branch. If either check fails it closes nothing and exits `1`. `--unsaved` closes anyway.
 
-After the close it fetches origin in the worktree and removes the worktree with `orca worktree rm --worktree path:<p> --json` (never `--force`, never `--delete-branch`) when all of these hold: clean including untracked files, a non-default branch that exists on origin, and `HEAD` an ancestor of origin's default branch. Otherwise it keeps the worktree and says why in `remove_reason` (not merged yet, dirty, never pushed, or Orca refused because a session is live). A lane released before its PR merges keeps its worktree and `reap` collects it later. `--keep-worktree` skips removal.
+After the close it fetches origin in the worktree and removes the worktree with `orca worktree rm --worktree path:<p> --json` (never `--force`, never `--delete-branch`) when all of these hold: clean including untracked files, a non-default branch that exists on origin, and `HEAD` an ancestor of origin's default branch. Otherwise it keeps the worktree and says why in `remove_reason` (not merged yet, dirty, never pushed, or Orca refused because a session is live). A worktree that any running process has as its cwd (scan of `/proc/*/cwd`) is never removed and reports `in use`; `reap` skips it the same way. A lane released before its PR merges keeps its worktree and `reap` collects it later. `--keep-worktree` skips removal.
 
 Output:
 

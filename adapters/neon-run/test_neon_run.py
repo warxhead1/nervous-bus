@@ -876,6 +876,60 @@ def test_release_reports_an_orca_refusal_to_remove(tmp_path: Path) -> None:
     assert data["removed"] is False and "still live" in data["remove_reason"]
 
 
+def _hold_cwd(path: Path) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(["sleep", "60"], cwd=path)
+
+
+def test_release_keeps_a_worktree_that_is_a_process_cwd(tmp_path: Path) -> None:
+    wt = _lane(tmp_path, "m", "merged")
+    responses = _release_responses(wt)
+    responses["worktree rm"] = {"ok": True, "result": {}}
+    _, log_path, env = _write_fake_orca(tmp_path, responses)
+    (wt / "sub").mkdir()
+    holder = _hold_cwd(wt / "sub")
+    try:
+        proc = _run_cli(["release", "run_x"], env)
+    finally:
+        holder.kill()
+        holder.wait()
+
+    data = json.loads(proc.stdout)
+    assert data["closed"] is True and data["removed"] is False
+    assert data["remove_reason"] == "in use"
+    assert _rm_calls(log_path) == []
+
+
+def test_reap_apply_skips_a_worktree_that_is_a_process_cwd(tmp_path: Path) -> None:
+    repo, wts = _reap_fixture(tmp_path)
+    _, log_path, env = _write_fake_orca(tmp_path, _reap_responses(repo, wts))
+    holder = _hold_cwd(wts["merged"])
+    try:
+        proc = _run_cli(["reap", "--apply"], env)
+    finally:
+        holder.kill()
+        holder.wait()
+
+    data = json.loads(proc.stdout)
+    assert _skip_rules(data)["wt-merged"] == "in use"
+    assert [c[3] for c in _rm_calls(log_path)] == [f"path:{wts['merged2']}"]
+
+
+def test_a_sibling_sharing_a_path_prefix_is_not_in_use(tmp_path: Path) -> None:
+    repo, wts = _reap_fixture(tmp_path)
+    sibling = tmp_path / "wt-merged-sibling"  # shares the "wt-merged" prefix
+    sibling.mkdir()
+    _, _, env = _write_fake_orca(tmp_path, _reap_responses(repo, wts))
+    holder = _hold_cwd(sibling)
+    try:
+        proc = _run_cli(["reap"], env)
+    finally:
+        holder.kill()
+        holder.wait()
+
+    names = sorted(Path(c["path"]).name for c in json.loads(proc.stdout)["candidates"])
+    assert names == ["wt-merged", "wt-merged2"]
+
+
 def _reap_fixture(tmp_path: Path) -> tuple[Path, dict[str, Path]]:
     """A primary checkout plus linked worktrees: merged, merged2, unmerged, dirty, unpushed, onmain."""
     repo = _repo_with_origin(tmp_path / "repo")

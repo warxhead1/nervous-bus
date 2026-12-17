@@ -384,12 +384,29 @@ def _default_ref(path: str) -> str:
     return ""
 
 
+def _in_use(worktree: str) -> bool:
+    """True when any running process has its cwd inside `worktree` (scans /proc/*/cwd)."""
+    root = os.path.realpath(worktree).rstrip("/") + "/"
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cwd = os.path.realpath(os.readlink(entry / "cwd")).rstrip("/") + "/"
+        except OSError:
+            continue  # exited, or not ours to read
+        if cwd.startswith(root):
+            return True
+    return False
+
+
 def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
     """Return (branch, reason). An empty reason means the worktree is safe to remove:
     a git worktree, clean (untracked files included), on a non-default branch that exists on
     origin, with HEAD already an ancestor of the default branch. Call after fetching origin."""
     if not worktree or not Path(worktree).is_dir() or not Path(worktree, ".git").exists():
         return "", "directory is missing or not a git worktree"
+    if _in_use(worktree):
+        return "", "in use"
     rc, out = _git(worktree, "status", "--porcelain")
     if rc != 0:
         return "", "git status failed"
