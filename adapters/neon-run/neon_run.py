@@ -402,7 +402,7 @@ def _in_use(worktree: str) -> bool:
 def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
     """Return (branch, reason). An empty reason means the worktree is safe to remove:
     a git worktree, clean (untracked files included), on a non-default branch that exists on
-    origin, with HEAD already an ancestor of the default branch. Call after fetching origin."""
+    origin, with HEAD already an ancestor of the default branch or the head of a merged PR. Call after fetching origin."""
     if not worktree or not Path(worktree).is_dir() or not Path(worktree, ".git").exists():
         return "", "directory is missing or not a git worktree"
     if _in_use(worktree):
@@ -423,9 +423,28 @@ def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
     if _git(worktree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")[0] != 0:
         return branch, "branch is not on origin (never pushed)"
     rc, _ = _git(worktree, "merge-base", "--is-ancestor", "HEAD", default_ref)
-    if rc != 0:
-        return branch, f"not merged: HEAD is not an ancestor of {default_ref}"
+    if rc != 0 and not _squash_merged(worktree, branch):
+        return branch, f"not merged: HEAD is not an ancestor of {default_ref} and no merged PR has this HEAD"
     return branch, ""
+
+
+def _squash_merged(worktree: str, branch: str) -> bool:
+    """True when a merged GitHub PR from `branch` has exactly this worktree's HEAD as its head.
+    A squash merge never makes HEAD an ancestor of the default branch, so this is how a
+    squash-merged lane counts as merged. Any gh failure counts as not merged."""
+    rc, head = _git(worktree, "rev-parse", "HEAD")
+    if rc != 0:
+        return False
+    gh = shlex.split(os.environ.get("NEON_GH_CMD", "gh"))
+    try:
+        proc = subprocess.run(
+            [*gh, "pr", "list", "--head", branch, "--state", "merged", "--json", "headRefOid", "--limit", "20"],
+            cwd=worktree, capture_output=True, text=True, timeout=60,
+        )
+        prs = json.loads(proc.stdout) if proc.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return False
+    return isinstance(prs, list) and any(isinstance(p, dict) and p.get("headRefOid") == head.strip() for p in prs)
 
 
 def _remove_worktree(worktree: str) -> str:
