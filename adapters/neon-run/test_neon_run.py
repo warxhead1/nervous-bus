@@ -100,6 +100,7 @@ def _write_fake_orca(
     env["FAKE_ORCA_LOG"] = str(log_path)
     env.pop("ORCA_CLI_COMMAND", None)
     env["NEON_KB_CMD"] = str(tmp_path / "no-such-kb")
+    env["NEON_GH_CMD"] = str(tmp_path / "no-such-gh")
     return orca_path, log_path, env
 
 
@@ -1143,3 +1144,28 @@ def test_ground_spec_failure_keeps_original(tmp_path: Path, monkeypatch) -> None
     monkeypatch.setenv("NEON_KB_CMD", str(tmp_path / "missing"))
     assert neon_run.ground_spec(str(spec), "hearth") == str(spec)
     assert not (tmp_path / "lane.grounded.md").exists()
+
+
+def _fake_gh(tmp_path: Path, prs: list[dict[str, str]]) -> str:
+    gh = tmp_path / "fake-gh"
+    gh.write_text("#!/bin/sh\nprintf '%s' '" + json.dumps(prs) + "'\n", encoding="utf-8")
+    gh.chmod(0o755)
+    return str(gh)
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_release_treats_a_squash_merged_pr_head_as_merged(tmp_path: Path, matches: bool) -> None:
+    wt = _lane(tmp_path, "s", "unmerged")
+    head = _git(wt, "rev-parse", "HEAD") if matches else "0" * 40
+    responses = _release_responses(wt)
+    responses["worktree rm"] = {"ok": True, "result": {"removed": True}}
+    _, log_path, env = _write_fake_orca(tmp_path, responses)
+    env["NEON_GH_CMD"] = _fake_gh(tmp_path, [{"headRefOid": head}])
+
+    proc = _run_cli(["release", "run_x"], env)
+
+    data = json.loads(proc.stdout)
+    assert data["removed"] is matches
+    assert (_rm_calls(log_path) != []) is matches
+    if not matches:
+        assert "no merged PR has this HEAD" in data["remove_reason"]
