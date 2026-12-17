@@ -1,0 +1,9 @@
+[Unit]
+Description=Remove merged, clean, idle Orca worktrees in every registered repo (neon-run reap)
+
+[Service]
+Type=oneshot
+# Bare `orca` on this PATH is the GNOME screen reader: always name the Orca CLI shim.
+Environment=ORCA_CLI_COMMAND=%h/.config/orca/linux-orca-cli-shim/orca
+ExecStart=%h/.local/bin/neon-run reap --apply
+Nice=10

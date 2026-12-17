@@ -84,6 +84,15 @@ Output:
 
 `neon-run reap [--repo PATH] [--apply]` walks `orca worktree list --json` and fetches each repo once. Without `--apply` it prints JSON and removes nothing: `candidates` (each with the `reason` it qualifies) and `skipped` (each with the `rule` it failed). A worktree is a candidate only when it is not the primary checkout or a folder workspace, its directory is a git worktree, `git status --porcelain` is empty, its branch is not the default branch and exists on origin, and `HEAD` is an ancestor of `origin/<default>`. With `--apply` each candidate is removed by its own `orca worktree rm --worktree path:<p> --json` call, never forced; an Orca refusal (a live terminal or agent session) moves it to `skipped`, and `removed` lists the rest. `--repo` limits the run to the repo at that path.
 
+`reap` reads Orca's full worktree list, so it collects worktrees from every launcher: `neon-run`, the orchestration skill's `worker-start`, `orca worktree create`, and the Orca UI. `systemd/orca-worktree-reap.{service,timer}` runs `reap --apply` hourly and logs its JSON to the journal. The unit sets `ORCA_CLI_COMMAND` to the shim because bare `orca` on the systemd PATH is the GNOME screen reader. Install:
+
+```
+cp adapters/neon-run/systemd/orca-worktree-reap.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now orca-worktree-reap.timer
+journalctl --user -u orca-worktree-reap -n 50
+```
+
 ## Using with a Claude Code workflow
 
 A lightweight Claude Code workflow can run one `haiku` subagent per lane in a simple loop:

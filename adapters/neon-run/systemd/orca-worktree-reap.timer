@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly reap of merged Orca worktrees, whatever launched them
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
