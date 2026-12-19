@@ -135,3 +135,26 @@ class TestEndToEnd(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultPublishErrors(unittest.TestCase):
+    """A failed publish names the bus's own error, so the journal shows why it failed."""
+
+    def test_failure_carries_stderr(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "nervous"
+            fake.write_text("#!/bin/sh\necho 'mktemp: Read-only file system' >&2\nexit 1\n")
+            fake.chmod(0o755)
+            old = hl_emit.NERVOUS_BIN
+            hl_emit.NERVOUS_BIN = str(fake)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "exited 1: mktemp: Read-only file system"):
+                    hl_emit.default_publish("bus.host.load.projects.v1", {"host": "h"})
+            finally:
+                hl_emit.NERVOUS_BIN = old
+
+    def test_unit_gives_publish_a_writable_tmp(self):
+        unit = (Path(__file__).resolve().parent / "systemd/host-load.service").read_text()
+        if "ProtectHome=read-only" in unit:
+            self.assertIn("PrivateTmp=true", unit)
+            self.assertIn("Environment=TMPDIR=/tmp", unit)

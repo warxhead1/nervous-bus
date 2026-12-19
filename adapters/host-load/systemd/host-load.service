@@ -8,6 +8,9 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 NoNewPrivileges=true
 ProtectHome=read-only
 ReadWritePaths=%h/.cache/nervous-bus
+# nervous publish runs mktemp. The user TMPDIR sits under the read-only home, so give the job its own tmp.
+PrivateTmp=true
+Environment=TMPDIR=/tmp
 CPUQuota=15%
 MemoryMax=192M
 IOWeight=20
