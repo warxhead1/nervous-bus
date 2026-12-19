@@ -1611,6 +1611,16 @@ def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, conf
     return out, p.stdout.strip()
 
 
+def sink_claims(run, rdir, project, vault_root=None):
+    """Write the vault claims file alone: the durable copy for a note ingested before the sink wrote one."""
+    ap = rdir / "audit.json"
+    if not ap.is_file():
+        raise DrError(f"run {run['run_id']} is un-audited; run `dr audit` first")
+    out = vault_dir(project, vault_root) / f"{run['run_id']}.claims.json"
+    write_json(out, claims_body(run, json.loads(ap.read_text())))
+    return out
+
+
 # ---------------------------------------------------------------- hearth sink
 
 def normalise_text(s):
@@ -1872,6 +1882,8 @@ def build_parser():
     kk.add_argument("--project", default="research")
     kk.add_argument("--allow-unaudited", action="store_true")
     kk.add_argument("--render-only", action="store_true", help="write the markdown, do not call kb")
+    kk.add_argument("--claims-only", action="store_true",
+                    help="copy the claims file into the vault for a note already ingested; no new note")
     kk.add_argument("--topic", action="append", default=[],
                     help="kb topic tag, e.g. sim/horde (repeatable; kb refuses tags outside its taxonomy)")
     kh = ks.add_parser("hearth", help="write the claims sidecar and land the claims in a Hearth collection")
@@ -1982,6 +1994,10 @@ def main(argv=None, runner=None, lint=outbound_terms):
             return EXIT_OK
         if args.cmd == "sink" and args.sink == "kb":
             run, rdir = load_run(runs_dir, args.run_id)
+            if args.claims_only:
+                out = sink_claims(run, rdir, args.project)
+                print(json.dumps({"claims": str(out)}))
+                return EXIT_OK
             out, res = sink_kb(run, rdir, args.project, args.allow_unaudited, cfg["kb_bin"], args.render_only,
                                topics=args.topic)
             print(json.dumps({"file": str(out), "kb": res}))

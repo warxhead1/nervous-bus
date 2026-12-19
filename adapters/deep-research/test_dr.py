@@ -2040,3 +2040,14 @@ def test_kb_sink_tags_are_the_union_of_claim_topics_and_the_claims_file_lands_in
     durable.unlink()
     dr.sink_kb(run, rdir, "arpg", False, kb, render_only=True)
     assert not durable.exists()
+
+
+def test_sink_claims_only_writes_the_vault_copy(tmp_path):
+    run, rdir = audited(tmp_path)
+    out = dr.sink_claims(run, rdir, "arpg")
+    assert out == tmp_path / "vault" / "arpg" / "research" / f"{run['run_id']}.claims.json"
+    assert len(json.loads(out.read_text())["claims"]) == 2
+    rdir2 = tmp_path / "unaudited"
+    rdir2.mkdir()
+    with pytest.raises(dr.DrError, match="un-audited"):
+        dr.sink_claims(run, rdir2, "arpg")
