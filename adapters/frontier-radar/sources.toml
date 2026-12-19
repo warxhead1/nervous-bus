@@ -8,6 +8,8 @@
 # freshness_slo_days: alarm when the newest item is older than this.
 # Optional: enabled, min_interval_minutes (default 180), host_delay_s, include_regex, exclude_regex,
 #   min_engagement, path_regex, lookback_days, link_only, max_items.
+#   triage_cap_per_day: events sent to triage per rolling 24h (0 = polled for corroboration, never triaged).
+#   release_group: vendor label; the weekly digest folds that group's items into one line listing the versions.
 # URL placeholders: {date_minus_7d} expands to a YYYY-MM-DD date.
 
 [[source]]
@@ -20,6 +22,7 @@ signal = 5
 freshness_slo_days = 14
 role = "primary"
 notes = "Full notes in entry body; leads the docs RSS by about 6 min."
+release_group = "Claude Code"
 
 [[source]]
 id = "claude-code-docs-changelog"
@@ -146,6 +149,7 @@ freshness_slo_days = 14
 role = "primary"
 exclude_regex = "(?i)-(alpha|nightly|preview|rc)"
 notes = "Alpha tags arrive several per day."
+release_group = "Codex"
 
 [[source]]
 id = "codex-changelog"
@@ -157,6 +161,7 @@ signal = 4
 freshness_slo_days = 14
 role = "primary"
 notes = "308 from developers.openai.com/codex/changelog."
+release_group = "Codex"
 
 [[source]]
 id = "gemini-api-changelog"
@@ -191,6 +196,7 @@ freshness_slo_days = 21
 role = "primary"
 exclude_regex = "(?i)(nightly|preview)"
 notes = "Mixes nightly and preview tags."
+release_group = "Gemini CLI"
 
 [[source]]
 id = "gh-topic-claude-code-plugin"
@@ -229,6 +235,7 @@ freshness_slo_days = 7
 role = "mirror"
 min_engagement = 10
 notes = "Bridges paper to code through githubRepo and githubStars."
+triage_cap_per_day = 8
 
 [[source]]
 id = "arxiv-cs-ai"
@@ -242,6 +249,7 @@ role = "primary"
 host_delay_s = 3
 include_regex = "(?i)\\b(agent|agentic|harness|skills?|tool use|mcp|coding agent|memory)\\b"
 notes = "Feeds update at midnight ET; arXiv allows 1 request per 3 s."
+triage_cap_per_day = 8
 
 [[source]]
 id = "arxiv-cs-se-agent"
@@ -290,6 +298,7 @@ freshness_slo_days = 14
 role = "mirror"
 link_only = true
 notes = "Use api.bsky.app (public.api.bsky.app returns 403). Early lead comes from vendor accounts and bots, which are tagged as mirrors."
+triage_cap_per_day = 0
 
 [[source]]
 id = "simonwillison"
@@ -345,6 +354,7 @@ signal = 4
 freshness_slo_days = 45
 role = "primary"
 notes = "Three major versions in 10 weeks."
+release_group = "Terminal-Bench"
 
 [[source]]
 id = "gamedeveloper"

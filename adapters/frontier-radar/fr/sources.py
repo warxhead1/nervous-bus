@@ -38,6 +38,8 @@ class Source:
     link_only: bool = False
     max_items: int = 50
     max_age_days: int = 0          # 0 = use the poll default
+    triage_cap_per_day: int = -1   # events sent to triage per rolling 24h; -1 = no cap, 0 = never triaged
+    release_group: str = ""        # vendor label: the digest folds a week of this group's items into one
     # json-api field mapping
     items_path: str = ""
     title_field: str = "title"

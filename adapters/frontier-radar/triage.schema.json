@@ -4,7 +4,9 @@
   "type": "object",
   "required": ["claim", "why_it_matters", "domain", "kind", "durability", "action", "confidence"],
   "additionalProperties": false,
+  "$comment": "One item's result. In the batch form the model returns an array of these, each carrying the integer id of the input item it answers.",
   "properties": {
+    "id": {"type": "integer", "description": "Batch form only: the id of the input item this result answers."},
     "claim": {"type": "string", "maxLength": 240, "description": "One sentence: what happened, stated as a fact from the item."},
     "why_it_matters": {"type": "string", "maxLength": 240, "description": "One sentence tied to a domain in the interest profile."},
     "domain": {"type": "string", "enum": ["harness", "memory", "research", "gamedev", "assets", "content", "ads", "markets", "models"]},

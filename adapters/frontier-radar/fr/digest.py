@@ -38,11 +38,41 @@ def kb_preflight(run=subprocess.run) -> list[str]:
     return cmd
 
 
-def select(store: Store, now: datetime, days: int, max_items: int, include_fresh: bool = False) -> list[dict]:
+ACTION_RANK = {"adopt": 0, "trial": 1, "watch": 2, "ignore": 3}
+
+
+def collapse_releases(rows: list[dict], groups: dict[str, str]) -> list[dict]:
+    """Fold each release group's rows into one item whose claim lists the versions. groups: source id -> label."""
+    out, folded = [], {}
+    for e in rows:
+        label = groups.get(e["primary_source"])
+        if label:
+            folded.setdefault(label, []).append(e)
+        else:
+            out.append(e)
+    for label, members in folded.items():
+        members.sort(key=lambda e: e["score"], reverse=True)
+        top = members[0]
+        if len(members) == 1:
+            out.append(top)
+            continue
+        names = [e["title"].strip() for e in sorted(members, key=lambda e: e["first_seen_at"])]
+        t = dict(top["triage"])
+        t["claim"] = f"{label} shipped {len(members)} releases: {', '.join(names)}."
+        t["action"] = min((m["triage"]["action"] for m in members), key=lambda a: ACTION_RANK.get(a, 9))
+        out.append({**top, "triage": t, "_members": [m["event_key"] for m in members]})
+    out.sort(key=lambda e: e["score"], reverse=True)
+    return out
+
+
+def select(store: Store, now: datetime, days: int, max_items: int, include_fresh: bool = False,
+           release_groups: dict[str, str] | None = None) -> list[dict]:
     since = iso(now - timedelta(days=days + 1))
     rows = store.events("lane='digest' AND digested_at IS NULL AND first_seen_at >= ?", (since,))
     if not include_fresh:
         rows = [e for e in rows if now - datetime.fromisoformat(e["first_seen_at"].replace("Z", "+00:00")) >= FRESH_HOLD]
+    if release_groups:
+        rows = collapse_releases(rows, release_groups)
     return rows[:max_items]
 
 
@@ -75,9 +105,10 @@ def ingest(path: Path, kb_cmd: list[str], run=subprocess.run) -> None:
 
 
 def build_digest(store: Store, now: datetime, days: int = 7, max_items: int = DEFAULT_MAX, out_dir: Path | None = None,
-                 kb: bool = False, dry_run: bool = False, include_fresh: bool = False, run=subprocess.run) -> dict:
+                 kb: bool = False, dry_run: bool = False, include_fresh: bool = False, run=subprocess.run,
+                 release_groups: dict[str, str] | None = None) -> dict:
     kb_cmd = kb_preflight(run) if kb else None
-    items = select(store, now, days, max_items, include_fresh)
+    items = select(store, now, days, max_items, include_fresh, release_groups)
     review_count = len(store.events("lane='review'"))
     text = render(items, now, days, review_count)
     result = {"text": text, "items": items, "path": None, "review_count": review_count, "kb_ingested": False}
@@ -92,5 +123,21 @@ def build_digest(store: Store, now: datetime, days: int = 7, max_items: int = DE
             ingest(path, kb_cmd, run)
             result["kb_ingested"] = True
     for e in items:
-        store.update_event(e["event_key"], digested_at=iso(now))
+        for key in e.get("_members") or [e["event_key"]]:
+            store.update_event(key, digested_at=iso(now))
     return result
+
+
+def deliver_to_hearth(path: Path, now: datetime, item_count: int, run=subprocess.run) -> str:
+    """Promote the digest file as a Hearth markdown artifact. Raises RuntimeError on any failure."""
+    cmd = shlex.split(os.environ.get("FRONTIER_RADAR_HEARTH", "hearth-artifact"))
+    argv = [*cmd, "promote", str(path), "--project", KB_PROJECT, "--slug", f"frontier-radar-digest-{now:%Y-%m-%d}",
+            "--title", f"Frontier radar digest {now:%Y-%m-%d}", "--kind", "markdown", "--agent", "frontier-radar",
+            "--summary", f"{item_count} items from the last week of the frontier radar."]
+    try:
+        p = run(argv, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"hearth delivery failed: {e}") from e
+    if p.returncode != 0:
+        raise RuntimeError(f"hearth delivery failed (exit {p.returncode}): {(p.stderr or p.stdout).strip()[:300]}")
+    return p.stdout.strip()

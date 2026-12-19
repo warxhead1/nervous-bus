@@ -148,7 +148,7 @@ def test_cli_end_to_end_poll_triage_digest_with_published_payloads_valid_against
     good = {"claim": "Claude Code shipped a release.", "why_it_matters": "It changes our harness.",
             "domain": "harness", "kind": "tool", "durability": "decaying", "action": "trial", "confidence": 0.8}
     reply = tmp_path / "reply.json"
-    reply.write_text(json.dumps({"result": json.dumps(good)}))
+    reply.write_text(json.dumps({"result": json.dumps([{"id": i, **good} for i in range(1, 5)])}))
     classifier = tmp_path / "classify"
     classifier.write_text(f"#!/bin/sh\ncat > /dev/null\ncat {reply}\n")
     classifier.chmod(0o755)
