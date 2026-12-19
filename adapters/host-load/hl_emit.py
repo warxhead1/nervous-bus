@@ -65,9 +65,11 @@ def _iso(ts):
 
 
 def default_publish(channel, payload):
-    subprocess.run([NERVOUS_BIN, "publish", channel, json.dumps(payload, default=str, separators=(",", ":"))],
-                   check=True, capture_output=True, text=True, timeout=10,
-                   env={**os.environ, "NERVOUS_SOURCE": os.environ.get("NERVOUS_SOURCE", SOURCE)})
+    r = subprocess.run([NERVOUS_BIN, "publish", channel, json.dumps(payload, default=str, separators=(",", ":"))],
+                       capture_output=True, text=True, timeout=10,
+                       env={**os.environ, "NERVOUS_SOURCE": os.environ.get("NERVOUS_SOURCE", SOURCE)})
+    if r.returncode != 0:
+        raise RuntimeError(f"nervous publish exited {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
 
 
 def _num(v, nd=3):
