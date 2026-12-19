@@ -176,6 +176,7 @@ class TestCgroupMemory(Base):
         jsonschema.validate(payload, PROJECTS_SCHEMA)
         total = sum(r["mem"] + r["cache"] for r in payload["projects"])
         self.assertEqual(total, payload["memory"]["cgroup_mem"])
+        self.assertEqual((payload["memory"]["swap_total"], payload["memory"]["swap_used"]), (100 * 1024, 50 * 1024))
         self.assertLess(len(json.dumps(payload)), 16384)
 
 

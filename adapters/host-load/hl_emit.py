@@ -109,7 +109,7 @@ def projects_payload(s, host, cores_1h=None):
         "psi": {"cpu_some10": psi.get("cpu_some_avg10"), "mem_some10": psi.get("memory_some_avg10"),
                 "mem_full10": psi.get("memory_full_avg10"), "io_some10": psi.get("io_some_avg10")},
         "memory": {"basis": "cgroup", "mem_total": mi.get("mem_total"), "mem_available": mi.get("mem_available"),
-                   "swap_used": mi.get("swap_used"), "zram": mi.get("zram_bytes"), "cgroup_mem": mi.get("total_mem"),
+                   "swap_used": mi.get("swap_used"), "swap_total": mi.get("swap_total"), "zram": mi.get("zram_bytes"), "cgroup_mem": mi.get("total_mem"),
                    "cgroup_swap": mi.get("total_swap"), "unattributed_mem": mi.get("unattributed_mem"),
                    "residual_mem": mi.get("residual_mem")} if mi else {"basis": "unavailable"},
         "gpu": {k: gpu.get(k) for k in ("state", "total_mb", "used_mb", "unattributed_mb", "reason") if k in gpu},

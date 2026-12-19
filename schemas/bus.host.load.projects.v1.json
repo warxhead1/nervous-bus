@@ -44,6 +44,7 @@
             "mem_total": {"type": ["integer", "null"], "minimum": 0},
             "mem_available": {"type": ["integer", "null"], "minimum": 0},
             "swap_used": {"type": ["integer", "null"], "minimum": 0},
+            "swap_total": {"type": ["integer", "null"], "minimum": 0, "description": "Swap devices' size; the meter's denominator."},
             "zram": {"type": ["integer", "null"], "minimum": 0, "description": "RAM held by zram swap devices; no cgroup is charged for it."},
             "cgroup_mem": {"type": ["integer", "null"], "minimum": 0, "description": "Sum of the top-level cgroups' memory.current."},
             "cgroup_swap": {"type": ["integer", "null"], "minimum": 0},
