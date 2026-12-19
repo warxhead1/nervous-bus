@@ -1,0 +1,563 @@
+page: PAGE
+ARPG Attack Readability - Google Gemini — https://gemini.google.com/app/abc123def
+- generic
+  - main
+    - region "Side Navigation" [ref=e1]
+      - generic [ref=e2] hint="img:IMG" clickable [onclick]
+        - generic [ref=e3] hint="img:IMG" clickable [cursor:pointer, onclick]
+          - generic
+            - StaticText "Gemini"
+            - button "Open sidebar" [expanded=false, ref=e8]
+          - navigation "Navigation" [ref=e5]
+            - navigation "Main actions menu" [ref=e9]
+              - link "Agent" [ref=e11]
+                - StaticText "Agent"
+              - link "New chat" [ref=e12]
+                - StaticText "New chat"
+              - button "Search chats" [ref=e13]
+                - StaticText "Search chats"
+            - navigation "Additional actions menu" [ref=e10]
+              - link "Library" [ref=e15]
+                - StaticText "Library"
+              - link "Images" [ref=e16]
+                - StaticText "Images"
+              - link "Scheduled" [ref=e17]
+                - StaticText "Scheduled"
+              - link "Customize" [ref=e18]
+                - StaticText "Customize"
+          - button "Settings & help" [expanded=false, ref=e7]
+    - generic
+      - generic [ref=e4] clickable [onclick]
+        - generic
+          - generic
+            - generic
+              - generic
+                - generic
+                  - generic [ref=e20] focusable [tabindex]
+                    - article "Conversation" [ref=e73]
+                      - heading "Conversation with Gemini" [level=1, ref=e74]
+                      - region "You" [ref=e75]
+                        - generic
+                          - generic [ref=e78] clickable [onclick]
+                            - paragraph
+                              - StaticText "In a short report: what techniques do top-down action RPGs (Diablo IV, Path of Exile 2, Last Epoch) use to keep enemy attack telegraphs readable when many enemies are on screen?"
+                          - button "Copy prompt" [ref=e79] hint="data-testid:user-turn-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Edit prompt" [ref=e80] hint="data-testid:user-turn-edit-button; in:Conversation with Gemini In a short report: w"
+                      - region "Gemini" [ref=e76]
+                        - paragraph
+                          - StaticText "Here's the plan I've put together. Let me know if you need any changes before I start researching.\n"
+                        - region "ARPG Enemy Telegraph Readability" [ref=e88]
+                          - heading "ARPG Enemy Telegraph Readability" [level=3, ref=e90]
+                          - StaticText "Research Websites"
+                          - StaticText "(1) Examine established game design and visual clarity principles for top-down action RPGs (ARPGs) under high screen density, specifically color and value hierarchy, silhouette separation, shape language (e.g., geometric ground markers vs. organic effects), figure-ground contrast, and animation anticipation cues.\n(2) Gather developer talks, official blogs, GDC presentations, and patch notes detailing the specific telegraph readability techniques used in:\n(a) Diablo IV (e.g., red/orange ground telegraph palettes, dark/muted environments, silhouette highlights, boss vs. elite attack layering, audio cues)\n(b) Path of Exile 2 (e.g., visual clarity redesigns relative to Path of Exile 1, ground decal contrast, slowed combat pacing, animation-driven windups, color-coding of lethal vs. minor mechanics)\n(c) Last Epoch (e.g., stylized color coding for enemy vs. player effects, sharp geometric telegraph boundaries, timing/fill animations on AoE markers, VFX density controls)\n(3) Investigate technical rendering, UI, and audio techniques used to prevent clutter from obscuring telegraphs when dozens of enemies and player abilities overlap, including VFX render-priority/layering rules, decal blending modes, bloom/lighting suppression, hitstop and animation timing, dynamic particle budgeting or culling, and spatial/prioritized audio stingers.\n(4) Identify player-facing accessibility and customization settings across all three titles that support readability (such as reducing player/ally skill opacity, enemy highlight outlines, colorblind presets, screen shake toggles, and camera/lighting options).\n(5) Compare the strengths, trade-offs, and known failure modes of each game's approach in high-density endgame scenarios, noting persistent community criticisms regarding visual clutter and notable developer patches aimed at fixing unreadable ground effects."
+                          - button "More research plan details" [expanded=false, ref=e93]
+                            - StaticText "More"
+                          - StaticText "Analyze Results"
+                          - StaticText "Create Report"
+                          - image "estimated time"
+                            - StaticText "schedule"
+                          - StaticText "Ready in a few mins"
+                          - button "Edit plan" [disabled, ref=e91]
+                            - StaticText "Edit plan"
+                          - button "Start research" [disabled, ref=e94]
+                            - StaticText "Start research"
+                        - toolbar "Response actions"
+                          - button "Good response" [ref=e83] hint="data-testid:response-thumbs-up-button; in:Conversation with Gemini In a short report: w"
+                          - button "Bad response" [ref=e84] hint="data-testid:response-thumbs-down-button; in:Conversation with Gemini In a short report: w"
+                          - button "Copy response" [ref=e86] hint="data-testid:response-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Show more options" [expanded=false, ref=e98] hint="data-testid:response-more-button; in:Conversation with Gemini In a short report: w"
+                      - region "You (turn 2)" [ref=e95]
+                        - generic
+                          - paragraph
+                            - StaticText "Start research"
+                          - button "Copy prompt" [ref=e99] hint="data-testid:user-turn-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Edit prompt" [ref=e100] hint="data-testid:user-turn-edit-button; in:Conversation with Gemini In a short report: w"
+                      - region "Gemini (turn 2)" [ref=e96]
+                        - paragraph
+                          - StaticText "I've completed your research. Feel free to ask me follow-up questions or request changes."
+                        - group "ARPG Enemy Telegraph Readability, Viewing"
+                          - StaticText "ARPG Enemy Telegraph Readability"
+                          - StaticText "Viewing"
+                        - toolbar "Response actions"
+                          - button "Good response" [ref=e306] hint="data-testid:response-thumbs-up-button; in:Conversation with Gemini In a short report: w"
+                          - button "Bad response" [ref=e307] hint="data-testid:response-thumbs-down-button; in:Conversation with Gemini In a short report: w"
+                          - button "Redo" [ref=e308]
+                          - button "Copy response" [ref=e309] hint="data-testid:response-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Show more options" [expanded=false, ref=e310] hint="data-testid:response-more-button; in:Conversation with Gemini In a short report: w"
+                - generic
+                  - generic
+                    - form
+                      - generic [ref=e26] clickable [onclick]
+                        - generic [ref=e28] clickable [onclick]
+                          - generic
+                            - textbox "What do you want to research?" [ref=e32]: 
+
+                              - paragraph
+                                - LineBreak "\n"
+                        - generic [ref=e27] clickable [onclick]
+                          - button "Open input menu to select tools and upload types" [expanded=false, ref=e31]
+                          - button "Deselect Deep research" [ref=e70]
+                            - StaticText "Deep research"
+                        - button "Selected model: Auto" [expanded=false, ref=e77]
+                          - StaticText "Auto"
+                        - status
+                        - button "Dictate" [ref=e30]
+                  - status
+                  - paragraph
+                    - StaticText "Gemini is AI and can make mistakes."
+            - status
+              - StaticText "ARPG Enemy Telegraph Readability"
+            - complementary "ARPG Enemy Telegraph Readability"
+              - generic
+                - heading "ARPG Enemy Telegraph Readability" [level=2, ref=e101]
+                - button "Contents" [expanded=false, ref=e253]
+                  - StaticText "Contents"
+                - button "Copy" [ref=e102]
+                  - StaticText "Copy"
+                - button "Docs" [ref=e103]
+                  - StaticText "Docs"
+                - button "Create" [expanded=false, ref=e254]
+                  - StaticText "Create"
+                - button "Full screen" [ref=e104]
+                - button "Close panel" [ref=e105]
+                - generic [ref=e109] focusable [tabindex]
+                  - heading "ARPG Enemy Telegraph Readability" [level=1, ref=e106]
+                  - heading "Keeping Enemy Attack Telegraphs Readable in Crowded Action RPGs" [level=1, ref=e255]
+                  - paragraph
+                    - StaticText "Diablo IV, Path of Exile 2, and Last Epoch keep enemy attack telegraphs readable in dense combat by combining visual-hierarchy rules, shader-level contrast overrides, distinct red-flash and audio threat cues, prominent ground indicators, and player-facing clutter controls. In practice, however, all three games struggle to preserve that clarity once dozens of enemies, persistent player ground effects, and on-death hazards overlap—exposing an ongoing trade-off between atmospheric spectacle and split-second legibility."
+                    - button "View source details for citations from news.blizzard.com, resee.it, keymap.io. Press Enter to open sources dialog." [expanded=false, ref=e311]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "+ 6"
+                  - paragraph
+                    - StaticText "Source quality varies across the three titles. Blizzard’s official development updates provide the clearest technical documentation on VFX hierarchy and rendering, whereas Path of Exile 2’s design intent is traced primarily through director interviews, patch notes, and performance guides. No equivalent official technical blog from Eleventh Hour Games detailing Last Epoch’s shader or telegraph pipeline appeared in available public records, so its profile draws on patch notes, settings guides, and player reports."
+                    - button "View source details for citations from news.blizzard.com, keymap.io, reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e312]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "+ 3"
+                  - heading "Shared Visual Hierarchy and Telegraphing Principles" [level=2, ref=e256]
+                  - paragraph
+                    - StaticText "General game-VFX design guides divide screen elements into three read-priority tiers so every particle does not compete equally for attention. Tier 1 covers gameplay-critical threats—enemy attack tells, danger zones, and incoming projectiles—which demand the highest value contrast and sharpest silhouettes. Tier 2 covers player action feedback (hits, abilities, pickups), kept high-contrast but brief. Tier 3 covers ambient atmosphere (dust, debris, decorative sparkles), kept low-contrast, transparent, and behind active entities."
+                    - button "View source details for citation from merustack.com. Press Enter to open sources dialog." [expanded=false, ref=e313]
+                      - StaticText "merustack.com"
+                  - paragraph
+                    - StaticText "Shape and timing reinforce that hierarchy before color registers. Angular shapes (triangles, spikes, wedges) and directional arcs signal aggression and motion, while soft circles read as harmless or restorative unless sharply bounded. Practitioner guides for top-down telegraphing similarly recommend matching ground warnings to the exact hitbox, framing indicators with a dark outer edge and bright inner core for contrast across biomes, pairing shapes with fill or clock-sweep anticipation animations, and scaling warning time to attack lethality."
+                    - button "View source details for citations from particlefx.studio, merustack.com, cobomakesgames.com. Press Enter to open sources dialog." [expanded=false, ref=e314]
+                      - StaticText "particlefx.studio"
+                      - StaticText "+ 2"
+                  - heading "Comparative Techniques by Game" [level=2, ref=e257]
+                  - generic
+                    - table
+                      - rowgroup
+                        - row
+                          - columnheader "Dimension" [ref=e340]
+                            - paragraph
+                              - StaticText "Dimension"
+                          - columnheader "Diablo IV" [ref=e341]
+                            - paragraph
+                              - StaticText "Diablo IV"
+                          - columnheader "Path of Exile 2" [ref=e342]
+                            - paragraph
+                              - StaticText "Path of Exile 2"
+                          - columnheader "Last Epoch" [ref=e343]
+                            - paragraph
+                              - StaticText "Last Epoch"
+                      - row
+                        - cell "Core Signaling Method" [ref=e321]
+                          - paragraph
+                            - StaticText "Core Signaling Method"
+                        - cell "Primary/secondary/tertiary contrast tiers, selective PBR rule-breaking, emissive particles, and animated payload shapes matching VFX motion View source details for citation from news.blizzard.com. Press Enter to open sources dialog." [ref=e322]
+                          - paragraph
+                            - StaticText "Primary/secondary/tertiary contrast tiers, selective PBR rule-breaking, emissive particles, and animated payload shapes matching VFX motion"
+                            - button "View source details for citation from news.blizzard.com. Press Enter to open sources dialog." [expanded=false, ref=e344] hint="in:Core Signaling Method Primary/secondary/terti"
+                              - StaticText "news.blizzard.com"
+                        - cell "Red-flash boss cue paired with a sharp audio sting for unblockable hits; explicit UI status shifts (e.g., green life bar when poisoned) View source details for citations from resee.it, reddit.com. Press Enter to open sources dialog." [ref=e323]
+                          - paragraph
+                            - StaticText "Red-flash boss cue paired with a sharp audio sting for unblockable hits; explicit UI status shifts (e.g., green life bar when poisoned)"
+                            - button "View source details for citations from resee.it, reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e345]
+                              - StaticText "resee.it"
+                              - StaticText "+ 1"
+                        - cell "Prominent ground-shape indicators (beams, cones, AoE zones) paired with distinct boss wind-up animations View source details for citations from reddit.com. Press Enter to open sources dialog." [ref=e324]
+                          - paragraph
+                            - StaticText "Prominent ground-shape indicators (beams, cones, AoE zones) paired with distinct boss wind-up animations"
+                            - button "View source details for citations from reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e346]
+                              - StaticText "reddit.com"
+                              - StaticText "+ 1"
+                      - row
+                        - cell "Noise Reduction in Packs" [ref=e325]
+                          - paragraph
+                            - StaticText "Noise Reduction in Packs"
+                        - cell "Loudest VFX reserved for high-cost/long-cooldown skills; low-cost skills muted; handcrafted non-uniform skill scaling View source details for citation from news.blizzard.com. Press Enter to open sources dialog." [ref=e326]
+                          - paragraph
+                            - StaticText "Loudest VFX reserved for high-cost/long-cooldown skills; low-cost skills muted; handcrafted non-uniform skill scaling"
+                            - button "View source details for citation from news.blizzard.com. Press Enter to open sources dialog." [expanded=false, ref=e347] hint="in:Noise Reduction in Packs Loudest VFX reserved"
+                              - StaticText "news.blizzard.com"
+                        - cell "Dynamic Culling trims redundant particles under heavy load; patch cleanups reduce bolt counts and stop lingering VFX on death View source details for citations from keymap.io, vulkk.com, epiccarry.com. Press Enter to open sources dialog." [ref=e327]
+                          - paragraph
+                            - StaticText "Dynamic Culling trims redundant particles under heavy load; patch cleanups reduce bolt counts and stop lingering VFX on death"
+                            - button "View source details for citations from keymap.io, vulkk.com, epiccarry.com. Press Enter to open sources dialog." [expanded=false, ref=e348]
+                              - StaticText "keymap.io"
+                              - StaticText "+ 2"
+                        - cell "Enemy hit-flash option; settings to lower or disable Bloom and Bloom Dirt; overlay map opacity adjustments View source details for citations from pcgamesn.com, gearupbooster.com, lastepoch.fandom.com. Press Enter to open sources dialog." [ref=e328]
+                          - paragraph
+                            - StaticText "Enemy hit-flash option; settings to lower or disable Bloom and Bloom Dirt; overlay map opacity adjustments"
+                            - button "View source details for citations from pcgamesn.com, gearupbooster.com, lastepoch.fandom.com. Press Enter to open sources dialog." [expanded=false, ref=e349]
+                              - StaticText "pcgamesn.com"
+                              - StaticText "+ 2"
+                      - row
+                        - cell "Accessibility & Clarity Settings" [ref=e329]
+                          - paragraph
+                            - StaticText "Accessibility & Clarity Settings"
+                        - cell "Customizable color outlines for players/enemies/interactables, 3 colorblind filters, cursor scaling, toggles for hit flash, strobing, and screen shake View source details for citations from aaronbsmith.com, web.phenixxgaming.com, osaaa.com. Press Enter to open sources dialog." [ref=e330]
+                          - paragraph
+                            - StaticText "Customizable color outlines for players/enemies/interactables, 3 colorblind filters, cursor scaling, toggles for hit flash, strobing, and screen shake"
+                            - button "View source details for citations from aaronbsmith.com, web.phenixxgaming.com, osaaa.com. Press Enter to open sources dialog." [expanded=false, ref=e350]
+                              - StaticText "aaronbsmith.com"
+                              - StaticText "+ 2"
+                        - cell "Screen shake toggle, Bloom slider (minimum 25%), customizable cursor color/size, overhead mini life bars, non-transparent minimap View source details for citations from overgear.com, conquestcapped.com, pathofexile.com. Press Enter to open sources dialog." [ref=e331]
+                          - paragraph
+                            - StaticText "Screen shake toggle, Bloom slider (minimum 25%), customizable cursor color/size, overhead mini life bars, non-transparent minimap"
+                            - button "View source details for citations from overgear.com, conquestcapped.com, pathofexile.com. Press Enter to open sources dialog." [expanded=false, ref=e351]
+                              - StaticText "overgear.com"
+                              - StaticText "+ 2"
+                        - cell "Screen shake mode/intensity controls and overlay map opacity; no dedicated player-VFX opacity slider confirmed View source details for citations from pcgamesn.com, forum.lastepoch.com, vulkk.com. Press Enter to open sources dialog." [ref=e332]
+                          - paragraph
+                            - StaticText "Screen shake mode/intensity controls and overlay map opacity; no dedicated player-VFX opacity slider confirmed"
+                            - button "View source details for citations from pcgamesn.com, forum.lastepoch.com, vulkk.com. Press Enter to open sources dialog." [expanded=false, ref=e352]
+                              - StaticText "pcgamesn.com"
+                              - StaticText "+ 2"
+                      - row
+                        - cell "Primary Breakdown Modes" [ref=e333]
+                          - paragraph
+                            - StaticText "Primary Breakdown Modes"
+                        - cell "Persistent self/allied ground effects (e.g., Warlock) obscuring telegraphs and on-death hazards; same-hue ground effects View source details for citations from reddit.com, icy-veins.com. Press Enter to open sources dialog." [ref=e334]
+                          - paragraph
+                            - StaticText "Persistent self/allied ground effects (e.g., Warlock) obscuring telegraphs and on-death hazards; same-hue ground effects"
+                            - button "View source details for citations from reddit.com, icy-veins.com. Press Enter to open sources dialog." [expanded=false, ref=e353]
+                              - StaticText "reddit.com"
+                              - StaticText "+ 2"
+                        - cell "Ground degens, on-death effects, dirt-brown ripples, slow-fading architecture occlusion, and player skill clutter View source details for citations from reddit.com, pathofexile.com. Press Enter to open sources dialog." [ref=e335]
+                          - paragraph
+                            - StaticText "Ground degens, on-death effects, dirt-brown ripples, slow-fading architecture occlusion, and player skill clutter"
+                            - button "View source details for citations from reddit.com, pathofexile.com. Press Enter to open sources dialog." [expanded=false, ref=e354]
+                              - StaticText "reddit.com"
+                              - StaticText "+ 2"
+                        - cell "Markers rendering beneath grass/puddles, reported telegraph culling under heavy load, and purple-on-purple palettes View source details for citations from forum.lastepoch.com, reddit.com. Press Enter to open sources dialog." [ref=e336]
+                          - paragraph
+                            - StaticText "Markers rendering beneath grass/puddles, reported telegraph culling under heavy load, and purple-on-purple palettes"
+                            - button "View source details for citations from forum.lastepoch.com, reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e355] hint="in:Primary Breakdown Modes Persistent self/allie"
+                              - StaticText "forum.lastepoch.com"
+                              - StaticText "+ 3"
+                    - button "More options" [expanded=false, ref=e259]
+                  - heading "Diablo IV" [level=3, ref=e260]
+                  - paragraph
+                    - StaticText "Blizzard’s December 2021 quarterly update outlines a VFX pipeline built around balancing primary, secondary, and tertiary reads under a \"Gameplay First\" rule—prioritizing lethal monster telegraphs over secondary events such as Legendary item drops. Unlike Diablo III’s unlit particles, Diablo IV uses Physically Based Rendering (PBR) so effects react dynamically to daylight or dungeon torchlight. Because strict PBR can make dust vanish in dark areas and fire look muted in bright sunlight, the engine lets artists break PBR rules for critical combat moments using particle emissivity, allowing threats to cast their own light for separation."
+                    - button "View source details for citation from news.blizzard.com. Press Enter to open sources dialog." [expanded=false, ref=e315]
+                      - StaticText "news.blizzard.com"
+                  - paragraph
+                    - StaticText "To preserve readability as skills and packs scale, Diablo IV replaces static single-frame damage volumes with animated payloads whose rotating or expanding hit areas track the visual swing over multiple frames. When abilities scale up, artists apply handcrafted non-uniform modifiers (spawn rate, particle velocity, emissivity, color range) rather than uniformly enlarging an effect. Boss designs also embed mechanical tells in character anatomy—for example, the Blood Bishop’s exposed beating heart and pulsing arteries foreshadowing exploding blood-clot AoEs. Accessibility options add customizable colored outlines for players, enemies, and interactables, three colorblind filters (Protanopia, Deuteranopia, Tritanopia), cursor scaling, and toggles for combat hit flash, strobing, and screen shake. Even with those safeguards, community complaints through 2026 emphasize that persistent ground effects—particularly from the Warlock class in co-op—bury enemy telegraphs and on-death explosions, prompting renewed calls for self- and allied-VFX opacity sliders. Blizzard has addressed select outliers via patches, such as making the Reprisal affix a more distinct lobbed projectile, shrinking oversized Fiery Soul VFX, and flagging improved threat-telegraph visuals in a Season 11 overview."
+                    - button "View source details for citations from news.blizzard.com, aaronbsmith.com, web.phenixxgaming.com. Press Enter to open sources dialog." [expanded=false, ref=e316]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "+ 10"
+                  - heading "Path of Exile 2" [level=3, ref=e261]
+                  - paragraph
+                    - StaticText "Path of Exile 2 leans on stark threat-signaling rules paired with client-side performance controls. Its signature boss cue is a red-flash animation accompanied by a sharp audio cue, signaling heavy attacks that cannot be blocked or evaded and must be dodged or repositioned around. According to a community recap of a Preach Gaming interview, Game Director Jonathan Rogers also tied clarity directly to player survival—making status effects more immediate, such as turning the life bar green when poisoned, and strengthening low-life cues so players instinctively use flasks."
+                    - button "View source details for citations from resee.it, keymap.io, reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e317]
+                      - StaticText "resee.it"
+                      - StaticText "+ 5"
+                  - paragraph
+                    - StaticText "During dense endgame encounters, players rely on Dynamic Culling, which trims redundant particle effects to prevent frame drops and curb visual overload during simultaneous pack explosions. Reducing Bloom (as low as 25%) helps keep bright skills from blurring floor indicators, while disabling Screen Shake steadies boss ground-slam timing. Patch updates have targeted specific noise sources—refining Chaos Volatile VFX, reducing Strongbox lightning bolt counts with sharper visuals, and stopping Meteor Rain immediately on death. Nevertheless, player reports on Reddit and official forums point to lingering readability gaps: ground degenerations, on-death effects, overlapping player skills (such as Shockwave Totem with Fissure), enemies spawning mid-animation, low-contrast dirt-brown ripples, and slow-fading overhead architecture continue to obscure incoming damage even with clutter settings adjusted."
+                    - button "View source details for citations from keymap.io, overgear.com, conquestcapped.com. Press Enter to open sources dialog." [expanded=false, ref=e318]
+                      - StaticText "keymap.io"
+                      - StaticText "+ 8"
+                  - heading "Last Epoch" [level=3, ref=e262]
+                  - paragraph
+                    - StaticText "Across player comparisons of all three ARPGs, Last Epoch is frequently praised for having the clearest baseline telegraph readability. It relies on high-visibility ground indicators paired with exaggerated boss wind-ups—for instance, players note that Lagon’s eyes turn red and he leans back for roughly three seconds before sweeping his beam. Settings allow players to disable Screen Shake (or adjust its intensity), lower or disable Bloom and Bloom Dirt, tune overlay-map transparency, and enable enemy hit-flashes."
+                    - button "View source details for citations from reddit.com, pcgamesn.com, gearupbooster.com. Press Enter to open sources dialog." [expanded=false, ref=e319]
+                      - StaticText "reddit.com"
+                      - StaticText "+ 7"
+                  - paragraph
+                    - StaticText "Reported breakdowns in Last Epoch occur mainly at the layering and edge-case level rather than telegraph philosophy. Players have documented ground markers rendering beneath terrain details like puddles and grass (such as Uber Aberroth’s Ground of Destruction), and older forum reports describe certain ground effects and telegraphs failing to render when too many effects appear on screen simultaneously. Biome color clashes (purple hazards on purple ground), off-screen artillery telegraphing, and hitbox-to-visual mismatches (such as Lagon’s breath cone originating inside his belly) drive most high-tier complaints. As in Diablo IV, players continue to ask Eleventh Hour Games for options to reduce incoming visual-effect clutter."
+                    - button "View source details for citations from forum.lastepoch.com, reddit.com. Press Enter to open sources dialog." [expanded=false, ref=e320]
+                      - StaticText "forum.lastepoch.com"
+                      - StaticText "+ 6"
+                  - heading "Where Readability Breaks Down in Practice" [level=2, ref=e263]
+                  - paragraph
+                    - StaticText "Three recurring failure modes undermine telegraph design across all three titles once enemy and party density climbs:"
+                  - list
+                    - listitem [level=1]
+                      - StaticText "1."
+                      - paragraph
+                        - StaticText "Same-hue camouflage and additive blowout: Earth-toned, red-on-red, or purple-on-purple palettes erase threat edges against matching arena floors, while stacking additive player spells blows overlapping regions out into opaque color blocks or white glare."
+                        - button "View source details for citations from reddit.com, icy-veins.com, merustack.com. Press Enter to open sources dialog." [expanded=false, ref=e337]
+                          - StaticText "reddit.com"
+                          - StaticText "+ 3"
+                    - listitem [level=1]
+                      - StaticText "2."
+                      - paragraph
+                        - StaticText "Layering and culling failures: When render queues allow foliage, puddles, or persistent player decals to draw over enemy danger zones—or when effect caps suppress a lethal telegraph under heavy load—even cleanly designed indicators fail."
+                        - button "View source details for citations from icy-veins.com, forum.lastepoch.com. Press Enter to open sources dialog." [expanded=false, ref=e338]
+                          - StaticText "icy-veins.com"
+                          - StaticText "+ 2"
+                    - listitem [level=1]
+                      - StaticText "3."
+                      - paragraph
+                        - StaticText "Missing granular VFX-opacity controls: All three games let players disable Screen Shake and dial back Bloom, yet player discussions in Diablo IV and Last Epoch continue to request independent opacity sliders or outline-only rendering for self- and allied-generated effects, and no available documentation confirms those controls in any of the three titles. Until lethal telegraphs are reliably separated from ground clutter and player VFX, crowded ARPG combat will continue to depend on audio cues and boss body-language tells as backups to floor indicators."
+                        - button "View source details for citations from icy-veins.com, overgear.com, forum.lastepoch.com. Press Enter to open sources dialog." [expanded=false, ref=e339]
+                          - StaticText "icy-veins.com"
+                          - StaticText "+ 6"
+                  - button "Research Process (2 steps)" [expanded=false, ref=e107]
+                    - StaticText "Research Process (2 steps)"
+                  - generic
+                    - heading "Sources & References (42)" [level=2, ref=e110]
+                    - link "news.blizzard.com [1] news.blizzard.com" [ref=e264]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "["
+                      - StaticText "1"
+                      - StaticText "]"
+                      - StaticText "news.blizzard.com"
+                    - link "resee.it [2] Trending Post Feed - reSee.it" [ref=e265]
+                      - StaticText "resee.it"
+                      - StaticText "["
+                      - StaticText "2"
+                      - StaticText "]"
+                      - StaticText "Trending Post Feed - reSee.it"
+                    - link "keymap.io [3] Path of Exile 2 (PoE2) Best Settings: FPS, Stutter Fix & DX12" [ref=e266]
+                      - StaticText "keymap.io"
+                      - StaticText "["
+                      - StaticText "3"
+                      - StaticText "]"
+                      - StaticText "Path of Exile 2 (PoE2) Best Settings: FPS, Stutter Fix & DX12"
+                    - link "reddit.com [4] Red, Green AND dirt/ground coloured oneshots with NO indication" [ref=e267]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "4"
+                      - StaticText "]"
+                      - StaticText "Red, Green AND dirt/ground coloured oneshots with NO indication"
+                    - link "icy-veins.com [5] Diablo 4 Effect Toggles: Players Renew Calls for this Feature" [ref=e268]
+                      - StaticText "icy-veins.com"
+                      - StaticText "["
+                      - StaticText "5"
+                      - StaticText "]"
+                      - StaticText "Diablo 4 Effect Toggles: Players Renew Calls for this Feature"
+                    - link "reddit.com [6] So, with the 0.3.1 changes, what is on the top of everybody's fix/add" [ref=e269]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "6"
+                      - StaticText "]"
+                      - StaticText "So, with the 0.3.1 changes, what is on the top of everybody's fix/add"
+                    - link "forum.lastepoch.com [7] Poorly Telegraphed High Damage Abilities - Page 9 - Feedback" [ref=e270]
+                      - StaticText "forum.lastepoch.com"
+                      - StaticText "["
+                      - StaticText "7"
+                      - StaticText "]"
+                      - StaticText "Poorly Telegraphed High Damage Abilities - Page 9 - Feedback"
+                    - link "reddit.com [8] Recap of Preach Gaming Interview with Jonathan : r/pathofexile" [ref=e271]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "8"
+                      - StaticText "]"
+                      - StaticText "Recap of Preach Gaming Interview with Jonathan : r/pathofexile"
+                    - link "vulkk.com [9] Path of Exile 2 Briefs (Update 0.2 Cycle) - VULKK" [ref=e272]
+                      - StaticText "vulkk.com"
+                      - StaticText "["
+                      - StaticText "9"
+                      - StaticText "]"
+                      - StaticText "Path of Exile 2 Briefs (Update 0.2 Cycle) - VULKK"
+                    - link "merustack.com [10] VFX principles for games: shape, color, timing and readability - Meru" [ref=e273]
+                      - StaticText "merustack.com"
+                      - StaticText "["
+                      - StaticText "10"
+                      - StaticText "]"
+                      - StaticText "VFX principles for games: shape, color, timing and readability - Meru"
+                    - link "particlefx.studio [11] Shape language for VFX: circles, triangles and squares" [ref=e274]
+                      - StaticText "particlefx.studio"
+                      - StaticText "["
+                      - StaticText "11"
+                      - StaticText "]"
+                      - StaticText "Shape language for VFX: circles, triangles and squares"
+                    - link "cobomakesgames.com [12] Telegraphing attacks: how to warn players before a hit" [ref=e275]
+                      - StaticText "cobomakesgames.com"
+                      - StaticText "["
+                      - StaticText "12"
+                      - StaticText "]"
+                      - StaticText "Telegraphing attacks: how to warn players before a hit"
+                    - link "reddit.com [13] does anyone else feel like lagon is the hardest boss (besides maybe" [ref=e276]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "13"
+                      - StaticText "]"
+                      - StaticText "does anyone else feel like lagon is the hardest boss (besides maybe"
+                    - link "epiccarry.com [14] PoE 2 Patch 0.5.4 Guide: Liquid Verisium & Orbs of Sacrifice" [ref=e277]
+                      - StaticText "epiccarry.com"
+                      - StaticText "["
+                      - StaticText "14"
+                      - StaticText "]"
+                      - StaticText "PoE 2 Patch 0.5.4 Guide: Liquid Verisium & Orbs of Sacrifice"
+                    - link "pcgamesn.com [15] Best Last Epoch settings for max fps - PCGamesN" [ref=e278]
+                      - StaticText "pcgamesn.com"
+                      - StaticText "["
+                      - StaticText "15"
+                      - StaticText "]"
+                      - StaticText "Best Last Epoch settings for max fps - PCGamesN"
+                    - link "gearupbooster.com [16] The Best PC Settings Guide for Last Epoch - GearUP Booster" [ref=e279]
+                      - StaticText "gearupbooster.com"
+                      - StaticText "["
+                      - StaticText "16"
+                      - StaticText "]"
+                      - StaticText "The Best PC Settings Guide for Last Epoch - GearUP Booster"
+                    - link "lastepoch.fandom.com [17] Settings - Official Last Epoch Wiki - Fandom" [ref=e280]
+                      - StaticText "lastepoch.fandom.com"
+                      - StaticText "["
+                      - StaticText "17"
+                      - StaticText "]"
+                      - StaticText "Settings - Official Last Epoch Wiki - Fandom"
+                    - link "aaronbsmith.com [18] Diablo IV Has Accessibility Options – Cogwheel Gaming" [ref=e281]
+                      - StaticText "aaronbsmith.com"
+                      - StaticText "["
+                      - StaticText "18"
+                      - StaticText "]"
+                      - StaticText "Diablo IV Has Accessibility Options – Cogwheel Gaming"
+                    - link "web.phenixxgaming.com [19] Diablo IV's Accessibility Options are Surprisingly Good" [ref=e282]
+                      - StaticText "web.phenixxgaming.com"
+                      - StaticText "["
+                      - StaticText "19"
+                      - StaticText "]"
+                      - StaticText "Diablo IV's Accessibility Options are Surprisingly Good"
+                    - link "osaaa.com [20] Diablo 4 - Change these settings before starting the game - Guide" [ref=e283]
+                      - StaticText "osaaa.com"
+                      - StaticText "["
+                      - StaticText "20"
+                      - StaticText "]"
+                      - StaticText "Diablo 4 - Change these settings before starting the game - Guide"
+                    - link "overgear.com [21] Path of Exile 2 Best Settings - Overgear" [ref=e284]
+                      - StaticText "overgear.com"
+                      - StaticText "["
+                      - StaticText "21"
+                      - StaticText "]"
+                      - StaticText "Path of Exile 2 Best Settings - Overgear"
+                    - link "conquestcapped.com [22] Best Settings for Path of Exile 2 (1.0): FPS, UI and Loot Filter" [ref=e285]
+                      - StaticText "conquestcapped.com"
+                      - StaticText "["
+                      - StaticText "22"
+                      - StaticText "]"
+                      - StaticText "Best Settings for Path of Exile 2 (1.0): FPS, UI and Loot Filter"
+                    - link "pathofexile.com [23] Please add an Invisible / Low-Visual Skill Effect MTX or Opacity Slider" [ref=e286]
+                      - StaticText "pathofexile.com"
+                      - StaticText "["
+                      - StaticText "23"
+                      - StaticText "]"
+                      - StaticText "Please add an Invisible / Low-Visual Skill Effect MTX or Opacity Slider"
+                    - link "forum.lastepoch.com [24] I am once again asking for options to reduce visual effects - Feedback" [ref=e287]
+                      - StaticText "forum.lastepoch.com"
+                      - StaticText "["
+                      - StaticText "24"
+                      - StaticText "]"
+                      - StaticText "I am once again asking for options to reduce visual effects - Feedback"
+                    - link "vulkk.com [25] Last Epoch Tips and Tricks for New Players - VULKK" [ref=e288]
+                      - StaticText "vulkk.com"
+                      - StaticText "["
+                      - StaticText "25"
+                      - StaticText "]"
+                      - StaticText "Last Epoch Tips and Tricks for New Players - VULKK"
+                    - link "reddit.com [26] On Death effects need to be removed : r/diablo4 - Reddit" [ref=e289]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "26"
+                      - StaticText "]"
+                      - StaticText "On Death effects need to be removed : r/diablo4 - Reddit"
+                    - link "reddit.com [27] GGG needs to actually make telegraph fields. This is redic that I cant" [ref=e290]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "27"
+                      - StaticText "]"
+                      - StaticText "GGG needs to actually make telegraph fields. This is redic that I cant"
+                    - link "pathofexile.com [28] VISUAL CLARITY and PERFORMANCE - THE BIGGEST ISSUES" [ref=e291]
+                      - StaticText "pathofexile.com"
+                      - StaticText "["
+                      - StaticText "28"
+                      - StaticText "]"
+                      - StaticText "VISUAL CLARITY and PERFORMANCE - THE BIGGEST ISSUES"
+                    - link "reddit.com [29] Uber Aberroth Ground of Destruction Slam is... Not Good. : r/LastEpoch" [ref=e292]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "29"
+                      - StaticText "]"
+                      - StaticText "Uber Aberroth Ground of Destruction Slam is... Not Good. : r/LastEpoch"
+                    - link "forum.lastepoch.com [30] Poorly Telegraphed High Damage Abilities - Page 3 - Feedback" [ref=e293]
+                      - StaticText "forum.lastepoch.com"
+                      - StaticText "["
+                      - StaticText "30"
+                      - StaticText "]"
+                      - StaticText "Poorly Telegraphed High Damage Abilities - Page 3 - Feedback"
+                    - link "reddit.com [31] Thoughts and emotions failing at Aberroth : r/LastEpoch - Reddit" [ref=e294]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "31"
+                      - StaticText "]"
+                      - StaticText "Thoughts and emotions failing at Aberroth : r/LastEpoch - Reddit"
+                    - link "news.blizzard.com [32] Diablo IV Quarterly Update—June 2021 - Blizzard News" [ref=e295]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "["
+                      - StaticText "32"
+                      - StaticText "]"
+                      - StaticText "Diablo IV Quarterly Update—June 2021 - Blizzard News"
+                    - link "icy-veins.com [33] Diablo 4 On-Death Effects Make Elites More Dangerous Dead Than" [ref=e296]
+                      - StaticText "icy-veins.com"
+                      - StaticText "["
+                      - StaticText "33"
+                      - StaticText "]"
+                      - StaticText "Diablo 4 On-Death Effects Make Elites More Dangerous Dead Than"
+                    - link "news.blizzard.com [34] Diablo IV Patch Notes (3.1) - Blizzard News" [ref=e297]
+                      - StaticText "news.blizzard.com"
+                      - StaticText "["
+                      - StaticText "34"
+                      - StaticText "]"
+                      - StaticText "Diablo IV Patch Notes (3.1) - Blizzard News"
+                    - link "p2pah.com [35] Diablo 4 Season 11 PTR Guide: Tempering and Masterworking" [ref=e298]
+                      - StaticText "p2pah.com"
+                      - StaticText "["
+                      - StaticText "35"
+                      - StaticText "]"
+                      - StaticText "Diablo 4 Season 11 PTR Guide: Tempering and Masterworking"
+                    - link "worldofwarcraft.blizzard.com [36] Diablo IV Patch Notes (3.0) - World of Warcraft - Blizzard Entertainment" [ref=e299]
+                      - StaticText "worldofwarcraft.blizzard.com"
+                      - StaticText "["
+                      - StaticText "36"
+                      - StaticText "]"
+                      - StaticText "Diablo IV Patch Notes (3.0) - World of Warcraft - Blizzard Entertainment"
+                    - link "reddit.com [37] You know what mobs I'm talking about : r/PathOfExile2 - Reddit" [ref=e300]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "37"
+                      - StaticText "]"
+                      - StaticText "You know what mobs I'm talking about : r/PathOfExile2 - Reddit"
+                    - link "conquestcapped.com [38] PoE 2 Defences Explained (1.0): Armour, Evasion, ES, Block" [ref=e301]
+                      - StaticText "conquestcapped.com"
+                      - StaticText "["
+                      - StaticText "38"
+                      - StaticText "]"
+                      - StaticText "PoE 2 Defences Explained (1.0): Armour, Evasion, ES, Block"
+                    - link "reddit.com [39] Why are there other defenses in the game besides energy shield?" [ref=e302]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "39"
+                      - StaticText "]"
+                      - StaticText "Why are there other defenses in the game besides energy shield?"
+                    - link "reddit.com [40] If the Maven memory game was something more straightforward like" [ref=e303]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "40"
+                      - StaticText "]"
+                      - StaticText "If the Maven memory game was something more straightforward like"
+                    - link "youtube.com [41] How To Manage Screen Shake Intensity In Last Epoch - YouTube" [ref=e304]
+                      - StaticText "youtube.com"
+                      - StaticText "["
+                      - StaticText "41"
+                      - StaticText "]"
+                      - StaticText "How To Manage Screen Shake Intensity In Last Epoch - YouTube"
+                    - link "reddit.com [42] Can we talk about how hostile looting is in this game? : r/LastEpoch" [ref=e305]
+                      - StaticText "reddit.com"
+                      - StaticText "["
+                      - StaticText "42"
+                      - StaticText "]"
+                      - StaticText "Can we talk about how hostile looting is in this game? : r/LastEpoch"
+  - tooltip "Copy response"

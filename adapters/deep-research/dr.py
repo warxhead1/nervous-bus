@@ -141,7 +141,10 @@ UI = {
     # the plan card shown before the research starts.
     "start_research": ("button", r"^Start research$"),
     # present only once the finished report is rendered (toolbar of the report panel).
-    "report_done": ("button", r"^Share & [Ee]xport"),
+    # The 2026-12-19 agent layout's report toolbar has "Copy", "Docs" and "Create" instead.
+    "report_done": [("button", r"^Share & [Ee]xport"), ("button", r"^Docs$")],
+    # 2026-12-19 agent layout: the collapsed report card under the completed line (older pages use a clickable status).
+    "report_card": ("button", r"^Open .+ in Canvas$"),
     # present for the whole generation, plan included; the button is gone when the report is done.
     "running": ("button", r"^Stop (response|research)"),
     "share_export": ("button", r"^Share & [Ee]xport"),
@@ -244,6 +247,54 @@ return inner;}
 return JSON.stringify({markdown:walk(el).replace(/\\n{3,}/g,'\\n\\n').trim(),consulted:items(unusedSel)});
 })(%s,%s,%s)"""
 
+# OBSERVED 2026-12-19: the agent-layout report panel. The body sits in this container, after the
+# title and before the "Research Process" accordion and the "Sources & References" cards. Each
+# citation is a chip button labelled "View source details for citation(s) from <domains>"; its
+# jslog metadata holds the URL of its first source (base64 JSON). The chip's other sources open in
+# a dialog the pointer cannot reach, so only the first source per chip is kept.
+AGENT_REPORT_SELECTOR = "[data-testid=side-panel-deep-research-content]"
+AGENT_SOURCE_CARD_SELECTOR = "a[data-testid^=source-card-]"
+AGENT_REPORT_JS = """(function(rootSel,cardSel){
+var root=document.querySelector(rootSel);
+if(!root)return JSON.stringify({markdown:''});
+var cards=Array.prototype.map.call(root.querySelectorAll(cardSel),function(a){
+var parts=a.innerText.split('\\n').map(function(x){return x.trim();}).filter(function(x){return x&&!/^\\[\\d+\\]$/.test(x);});
+return {url:a.href,title:(parts[parts.length-1]||a.href).replace(/[\\[\\]]/g,''),host:a.hostname.replace(/^www\\./,'')};});
+var cited={};
+function chipUrl(b){
+var m=(b.getAttribute('jslog')||'').match(/BardVeMetadata\\w*:([A-Za-z0-9+\\/=_-]+)/);
+if(m){try{var u=atob(m[1].replace(/-/g,'+').replace(/_/g,'/')).match(/"(https?:[^"]+)"/);if(u)return u[1];}catch(e){}}
+var d=((b.getAttribute('aria-label')||'').match(/ from ([^,. ]+(?:\\.[^,. ]+)+)/)||[])[1];
+var c=d&&cards.find(function(x){return x.host===d||x.host.endsWith('.'+d);});
+return c?c.url:null;}
+function title(u){var c=cards.find(function(x){return x.url===u;});return c?c.title:u.replace(/^https?:\\/\\/(www\\.)?/,'').split('/')[0];}
+function walk(n){
+if(n.nodeType===3)return n.textContent;
+if(n.nodeType!==1)return '';
+var t=n.tagName.toLowerCase();
+var tid=n.getAttribute('data-testid')||'';
+if(tid==='deep-research-report-title'||tid==='thought-accordion'||(n.querySelector&&n.querySelector(cardSel)&&n!==root))return '';
+if(t==='button'){
+if(/^View source details/.test(n.getAttribute('aria-label')||'')){var u=chipUrl(n);if(u){cited[u]=1;return ' ['+title(u)+']('+u+')';}}
+return '';}
+if(t==='script'||t==='style')return '';
+var inner=Array.prototype.map.call(n.childNodes,walk).join('');
+if(/^h[1-6]$/.test(t))return '\\n\\n'+'#'.repeat(+t[1])+' '+inner.trim()+'\\n\\n';
+if(t==='p')return inner.trim()+'\\n\\n';
+if(t==='li'){var li=inner.trim().replace(/^\\d+\\.\\s*/,'');return (n.parentElement&&n.parentElement.tagName==='OL'?(Array.prototype.indexOf.call(n.parentElement.children,n)+1)+'. ':'- ')+li+'\\n';}
+if(t==='br')return '\\n';
+if(t==='b'||t==='strong')return inner.trim()?'**'+inner.trim()+'**':'';
+if(t==='i'||t==='em')return inner.trim()?'*'+inner.trim()+'*':'';
+if(t==='code')return inner.trim()?'`'+inner.trim()+'`':'';
+if(t==='td'||t==='th')return ' '+inner.replace(/\\s*\\n+\\s*/g,' ').replace(/\\|/g,'/').trim()+' |';
+if(t==='tr'){var row='|'+inner+'\\n';if(n.querySelector('th'))row+='|'+Array.prototype.map.call(n.children,function(){return ' --- |';}).join('')+'\\n';return row;}
+if(t==='table')return '\\n\\n'+inner+'\\n';
+if(t==='a'&&n.href&&/^https?:/.test(n.href)&&!/\\/\\/([a-z0-9-]+\\.)*google\\.com\\//.test(n.href))return '['+inner.trim()+']('+n.href+')';
+return inner;}
+var md=walk(root).replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim();
+return JSON.stringify({markdown:md,consulted:cards.filter(function(c){return !cited[c.url];}).map(function(c){return {url:c.url,title:c.title};})});
+})(%s,%s)"""
+
 SNAP_LINE = re.compile(r'^\s*- (?P<role>[A-Za-z]+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*)$')
 REF = re.compile(r"ref=(e\d+)")
 
@@ -269,8 +320,12 @@ def report_card_ref(snapshot):
         return None
     for line in lines[last + 1:]:
         m = SNAP_LINE.match(line)
-        if m and m.group("role") == "status" and "clickable" in (m.group("rest") or ""):
-            r = REF.search(m.group("rest"))
+        if not m:
+            continue
+        card = (m.group("role") == "status" and "clickable" in (m.group("rest") or "")) or any(
+            m.group("role") == role and re.search(pat, m.group("name") or "") for role, pat in _spec("report_card"))
+        if card:
+            r = REF.search(m.group("rest") or "")
             if r:
                 return "@" + r.group(1)
     return None
@@ -799,8 +854,11 @@ class GeminiWebEngine(Engine):
                 snap = b.snapshot()
                 running = find_ref(snap, "running")
         if find_ref(snap, "report_done") and not running:
-            raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR),
-                                                json.dumps(UNUSED_SOURCES_SELECTOR))) or "{}")
+            raw = json.loads(b.eval(AGENT_REPORT_JS % (json.dumps(AGENT_REPORT_SELECTOR),
+                                                      json.dumps(AGENT_SOURCE_CARD_SELECTOR))) or "{}")
+            if not raw.get("markdown"):  # the pre-2026-12-19 immersive panel
+                raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR),
+                                                    json.dumps(UNUSED_SOURCES_SELECTOR))) or "{}")
             return dict(base, state="completed", markdown=raw.get("markdown", ""), consulted=raw.get("consulted", []))
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")

@@ -1,0 +1,125 @@
+{
+ "markdown": "# Keeping Enemy Attack Telegraphs Readable in Crowded Action RPGs\n\n*Diablo IV*, *Path of Exile 2*, and *Last Epoch* keep enemy attack telegraphs readable in dense combat by combining visual-hierarchy rules, shader-level contrast overrides, distinct red-flash and audio threat cues, prominent ground indicators, and player-facing clutter controls. In practice, however, all three games struggle to preserve that clarity once dozens of enemies, persistent player ground effects, and on-death hazards overlap—exposing an ongoing trade-off between atmospheric spectacle and split-second legibility. [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021)\n\nSource quality varies across the three titles. Blizzard’s official development updates provide the clearest technical documentation on VFX hierarchy and rendering, whereas *Path of Exile 2*’s design intent is traced primarily through director interviews, patch notes, and performance guides. No equivalent official technical blog from Eleventh Hour Games detailing *Last Epoch*’s shader or telegraph pipeline appeared in available public records, so its profile draws on patch notes, settings guides, and player reports. [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021)\n\n## Shared Visual Hierarchy and Telegraphing Principles\n\nGeneral game-VFX design guides divide screen elements into three read-priority tiers so every particle does not compete equally for attention. Tier 1 covers gameplay-critical threats—enemy attack tells, danger zones, and incoming projectiles—which demand the highest value contrast and sharpest silhouettes. Tier 2 covers player action feedback (hits, abilities, pickups), kept high-contrast but brief. Tier 3 covers ambient atmosphere (dust, debris, decorative sparkles), kept low-contrast, transparent, and behind active entities. [VFX principles for games: shape, color, timing and readability - Meru](https://www.merustack.com/en/blog/vfx-principles)\n\nShape and timing reinforce that hierarchy before color registers. Angular shapes (triangles, spikes, wedges) and directional arcs signal aggression and motion, while soft circles read as harmless or restorative unless sharply bounded. Practitioner guides for top-down telegraphing similarly recommend matching ground warnings to the exact hitbox, framing indicators with a dark outer edge and bright inner core for contrast across biomes, pairing shapes with fill or clock-sweep anticipation animations, and scaling warning time to attack lethality. [Shape language for VFX: circles, triangles and squares](https://particlefx.studio/guides/vfx-shape-language)\n\n## Comparative Techniques by Game\n\n| Dimension | Diablo IV | Path of Exile 2 | Last Epoch |\n| --- | --- | --- | --- |\n| **Core Signaling Method** | Primary/secondary/tertiary contrast tiers, selective PBR rule-breaking, emissive particles, and animated payload shapes matching VFX motion [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021) | Red-flash boss cue paired with a sharp audio sting for unblockable hits; explicit UI status shifts (e.g., green life bar when poisoned) [Trending Post Feed - reSee.it](https://resee.it/feed/trending) | Prominent ground-shape indicators (beams, cones, AoE zones) paired with distinct boss wind-up animations [Red, Green AND dirt/ground coloured oneshots with NO indication](https://www.reddit.com/r/diablo4/comments/1d4wpoi/red_green_and_dirtground_coloured_oneshots_with/) |\n| **Noise Reduction in Packs** | Loudest VFX reserved for high-cost/long-cooldown skills; low-cost skills muted; handcrafted non-uniform skill scaling [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021) | Dynamic Culling trims redundant particles under heavy load; patch cleanups reduce bolt counts and stop lingering VFX on death [Path of Exile 2 (PoE2) Best Settings: FPS, Stutter Fix & DX12](https://keymap.io/games/path-of-exile-2/best-settings/) | Enemy hit-flash option; settings to lower or disable Bloom and Bloom Dirt; overlay map opacity adjustments [Best Last Epoch settings for max fps - PCGamesN](https://www.pcgamesn.com/last-epoch/best-settings) |\n| **Accessibility & Clarity Settings** | Customizable color outlines for players/enemies/interactables, 3 colorblind filters, cursor scaling, toggles for hit flash, strobing, and screen shake [Diablo IV Has Accessibility Options – Cogwheel Gaming](https://aaronbsmith.com/cogwheel/2023/10/diablo-iv-has-accessibility-options/) | Screen shake toggle, Bloom slider (minimum 25%), customizable cursor color/size, overhead mini life bars, non-transparent minimap [Path of Exile 2 Best Settings - Overgear](https://overgear.com/guides/poe-2/best-settings-for-release/) | Screen shake mode/intensity controls and overlay map opacity; no dedicated player-VFX opacity slider confirmed [Best Last Epoch settings for max fps - PCGamesN](https://www.pcgamesn.com/last-epoch/best-settings) |\n| **Primary Breakdown Modes** | Persistent self/allied ground effects (e.g., Warlock) obscuring telegraphs and on-death hazards; same-hue ground effects [Red, Green AND dirt/ground coloured oneshots with NO indication](https://www.reddit.com/r/diablo4/comments/1d4wpoi/red_green_and_dirtground_coloured_oneshots_with/) | Ground degens, on-death effects, dirt-brown ripples, slow-fading architecture occlusion, and player skill clutter [So, with the 0.3.1 changes, what is on the top of everybody's fix/add](https://www.reddit.com/r/PathOfExile2/comments/1nqyinr/so_with_the_031_changes_what_is_on_the_top_of/) | Markers rendering beneath grass/puddles, reported telegraph culling under heavy load, and purple-on-purple palettes [Poorly Telegraphed High Damage Abilities - Page 9 - Feedback](https://forum.lastepoch.com/t/poorly-telegraphed-high-damage-abilities/15075?page=9) |\n\n### Diablo IV\n\nBlizzard’s December 2021 quarterly update outlines a VFX pipeline built around balancing primary, secondary, and tertiary reads under a \"Gameplay First\" rule—prioritizing lethal monster telegraphs over secondary events such as Legendary item drops. Unlike *Diablo III*’s unlit particles, *Diablo IV* uses Physically Based Rendering (PBR) so effects react dynamically to daylight or dungeon torchlight. Because strict PBR can make dust vanish in dark areas and fire look muted in bright sunlight, the engine lets artists break PBR rules for critical combat moments using **particle emissivity**, allowing threats to cast their own light for separation. [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021)\n\nTo preserve readability as skills and packs scale, *Diablo IV* replaces static single-frame damage volumes with **animated payloads** whose rotating or expanding hit areas track the visual swing over multiple frames. When abilities scale up, artists apply handcrafted non-uniform modifiers (spawn rate, particle velocity, emissivity, color range) rather than uniformly enlarging an effect. Boss designs also embed mechanical tells in character anatomy—for example, the Blood Bishop’s exposed beating heart and pulsing arteries foreshadowing exploding blood-clot AoEs. Accessibility options add customizable colored outlines for players, enemies, and interactables, three colorblind filters (Protanopia, Deuteranopia, Tritanopia), cursor scaling, and toggles for combat hit flash, strobing, and screen shake. Even with those safeguards, community complaints through 2026 emphasize that persistent ground effects—particularly from the Warlock class in co-op—bury enemy telegraphs and on-death explosions, prompting renewed calls for self- and allied-VFX opacity sliders. Blizzard has addressed select outliers via patches, such as making the Reprisal affix a more distinct lobbed projectile, shrinking oversized Fiery Soul VFX, and flagging improved threat-telegraph visuals in a Season 11 overview. [news.blizzard.com](https://news.blizzard.com/en-us/article/23746639/diablo-iv-quarterly-updatedecember-2021)\n\n### Path of Exile 2\n\n*Path of Exile 2* leans on stark threat-signaling rules paired with client-side performance controls. Its signature boss cue is a **red-flash animation accompanied by a sharp audio cue**, signaling heavy attacks that cannot be blocked or evaded and must be dodged or repositioned around. According to a community recap of a Preach Gaming interview, Game Director Jonathan Rogers also tied clarity directly to player survival—making status effects more immediate, such as turning the life bar green when poisoned, and strengthening low-life cues so players instinctively use flasks. [Trending Post Feed - reSee.it](https://resee.it/feed/trending)\n\nDuring dense endgame encounters, players rely on **Dynamic Culling**, which trims redundant particle effects to prevent frame drops and curb visual overload during simultaneous pack explosions. Reducing Bloom (as low as 25%) helps keep bright skills from blurring floor indicators, while disabling Screen Shake steadies boss ground-slam timing. Patch updates have targeted specific noise sources—refining Chaos Volatile VFX, reducing Strongbox lightning bolt counts with sharper visuals, and stopping Meteor Rain immediately on death. Nevertheless, player reports on Reddit and official forums point to lingering readability gaps: ground degenerations, on-death effects, overlapping player skills (such as Shockwave Totem with Fissure), enemies spawning mid-animation, low-contrast dirt-brown ripples, and slow-fading overhead architecture continue to obscure incoming damage even with clutter settings adjusted. [Path of Exile 2 (PoE2) Best Settings: FPS, Stutter Fix & DX12](https://keymap.io/games/path-of-exile-2/best-settings/)\n\n### Last Epoch\n\nAcross player comparisons of all three ARPGs, *Last Epoch* is frequently praised for having the clearest baseline telegraph readability. It relies on high-visibility ground indicators paired with exaggerated boss wind-ups—for instance, players note that Lagon’s eyes turn red and he leans back for roughly three seconds before sweeping his beam. Settings allow players to disable Screen Shake (or adjust its intensity), lower or disable Bloom and Bloom Dirt, tune overlay-map transparency, and enable enemy hit-flashes. [Red, Green AND dirt/ground coloured oneshots with NO indication](https://www.reddit.com/r/diablo4/comments/1d4wpoi/red_green_and_dirtground_coloured_oneshots_with/)\n\nReported breakdowns in *Last Epoch* occur mainly at the layering and edge-case level rather than telegraph philosophy. Players have documented ground markers rendering *beneath* terrain details like puddles and grass (such as Uber Aberroth’s *Ground of Destruction*), and older forum reports describe certain ground effects and telegraphs failing to render when too many effects appear on screen simultaneously. Biome color clashes (purple hazards on purple ground), off-screen artillery telegraphing, and hitbox-to-visual mismatches (such as Lagon’s breath cone originating inside his belly) drive most high-tier complaints. As in *Diablo IV*, players continue to ask Eleventh Hour Games for options to reduce incoming visual-effect clutter. [Poorly Telegraphed High Damage Abilities - Page 9 - Feedback](https://forum.lastepoch.com/t/poorly-telegraphed-high-damage-abilities/15075?page=9)\n\n## Where Readability Breaks Down in Practice\n\nThree recurring failure modes undermine telegraph design across all three titles once enemy and party density climbs:\n\n1. **Same-hue camouflage and additive blowout:** Earth-toned, red-on-red, or purple-on-purple palettes erase threat edges against matching arena floors, while stacking additive player spells blows overlapping regions out into opaque color blocks or white glare. [Red, Green AND dirt/ground coloured oneshots with NO indication](https://www.reddit.com/r/diablo4/comments/1d4wpoi/red_green_and_dirtground_coloured_oneshots_with/)\n2. **Layering and culling failures:** When render queues allow foliage, puddles, or persistent player decals to draw over enemy danger zones—or when effect caps suppress a lethal telegraph under heavy load—even cleanly designed indicators fail. [Diablo 4 Effect Toggles: Players Renew Calls for this Feature](https://www.icy-veins.com/d4/news/diablo-4-effect-toggles-players-renew-calls-for-this-feature/)\n3. **Missing granular VFX-opacity controls:** All three games let players disable Screen Shake and dial back Bloom, yet player discussions in *Diablo IV* and *Last Epoch* continue to request independent opacity sliders or outline-only rendering for self- and allied-generated effects, and no available documentation confirms those controls in any of the three titles. Until lethal telegraphs are reliably separated from ground clutter and player VFX, crowded ARPG combat will continue to depend on audio cues and boss body-language tells as backups to floor indicators. [Diablo 4 Effect Toggles: Players Renew Calls for this Feature](https://www.icy-veins.com/d4/news/diablo-4-effect-toggles-players-renew-calls-for-this-feature/)",
+ "consulted": [
+  {
+   "url": "https://www.reddit.com/r/pathofexile/comments/1bdamwb/recap_of_preach_gaming_interview_with_jonathan/",
+   "title": "Recap of Preach Gaming Interview with Jonathan : r/pathofexile"
+  },
+  {
+   "url": "https://vulkk.com/2025/04/11/path-of-exile-2-briefs-dawn-of-the-hunt-update-cycle/",
+   "title": "Path of Exile 2 Briefs (Update 0.2 Cycle) - VULKK"
+  },
+  {
+   "url": "https://cobomakesgames.com/blog/telegraphing-attacks/",
+   "title": "Telegraphing attacks: how to warn players before a hit"
+  },
+  {
+   "url": "https://www.reddit.com/r/LastEpoch/comments/1e4f3bm/does_anyone_else_feel_like_lagon_is_the_hardest/",
+   "title": "does anyone else feel like lagon is the hardest boss (besides maybe"
+  },
+  {
+   "url": "https://epiccarry.com/blogs/poe-2-patch-0-5-4-guide/",
+   "title": "PoE 2 Patch 0.5.4 Guide: Liquid Verisium & Orbs of Sacrifice"
+  },
+  {
+   "url": "https://www.gearupbooster.com/blog/bltimate-pc-settings-guide-for-last-epoch.html",
+   "title": "The Best PC Settings Guide for Last Epoch - GearUP Booster"
+  },
+  {
+   "url": "https://lastepoch.fandom.com/wiki/Settings",
+   "title": "Settings - Official Last Epoch Wiki - Fandom"
+  },
+  {
+   "url": "https://web.phenixxgaming.com/2023/03/30/diablo-ivs-accessibility-options-are-surprisingly-good/",
+   "title": "Diablo IV's Accessibility Options are Surprisingly Good"
+  },
+  {
+   "url": "https://osaaa.com/post/807.html",
+   "title": "Diablo 4 - Change these settings before starting the game - Guide"
+  },
+  {
+   "url": "https://conquestcapped.com/guides/path-of-exile-2/best-settings/",
+   "title": "Best Settings for Path of Exile 2 (1.0): FPS, UI and Loot Filter"
+  },
+  {
+   "url": "https://www.pathofexile.com/forum/view-thread/4021570",
+   "title": "Please add an Invisible / Low-Visual Skill Effect MTX or Opacity Slider"
+  },
+  {
+   "url": "https://forum.lastepoch.com/t/i-am-once-again-asking-for-options-to-reduce-visual-effects/80901",
+   "title": "I am once again asking for options to reduce visual effects - Feedback"
+  },
+  {
+   "url": "https://vulkk.com/2024/02/25/last-epoch-tips-and-tricks-for-new-players/",
+   "title": "Last Epoch Tips and Tricks for New Players - VULKK"
+  },
+  {
+   "url": "https://www.reddit.com/r/diablo4/comments/1t2vkho/on_death_effects_need_to_be_removed/",
+   "title": "On Death effects need to be removed : r/diablo4 - Reddit"
+  },
+  {
+   "url": "https://www.reddit.com/r/PathOfExile2/comments/1xwjj1w/ggg_needs_to_actually_make_telegraph_fields_this/",
+   "title": "GGG needs to actually make telegraph fields. This is redic that I cant"
+  },
+  {
+   "url": "https://www.pathofexile.com/forum/view-thread/3859579",
+   "title": "VISUAL CLARITY and PERFORMANCE - THE BIGGEST ISSUES"
+  },
+  {
+   "url": "https://www.reddit.com/r/LastEpoch/comments/1kx6b46/uber_aberroth_ground_of_destruction_slam_is_not/",
+   "title": "Uber Aberroth Ground of Destruction Slam is... Not Good. : r/LastEpoch"
+  },
+  {
+   "url": "https://forum.lastepoch.com/t/poorly-telegraphed-high-damage-abilities/15075?page=3",
+   "title": "Poorly Telegraphed High Damage Abilities - Page 3 - Feedback"
+  },
+  {
+   "url": "https://www.reddit.com/r/LastEpoch/comments/1eltc3x/thoughts_and_emotions_failing_at_aberroth/",
+   "title": "Thoughts and emotions failing at Aberroth : r/LastEpoch - Reddit"
+  },
+  {
+   "url": "https://news.blizzard.com/article/23665024/diablo-iv-quarterly-updatejune-2021",
+   "title": "Diablo IV Quarterly Update—June 2021 - Blizzard News"
+  },
+  {
+   "url": "https://www.icy-veins.com/d4/news/diablo-4-on-death-effects-make-elites-more-dangerous-dead-than-alive/",
+   "title": "Diablo 4 On-Death Effects Make Elites More Dangerous Dead Than"
+  },
+  {
+   "url": "https://news.blizzard.com/en-us/article/24287406/diablo-iv-patch-notes-3-1",
+   "title": "Diablo IV Patch Notes (3.1) - Blizzard News"
+  },
+  {
+   "url": "https://www.p2pah.com/blog/diablo-4/1567-diablo-4-season-11-ptr-guide-tempering-and-masterworking-syst.html",
+   "title": "Diablo 4 Season 11 PTR Guide: Tempering and Masterworking"
+  },
+  {
+   "url": "https://worldofwarcraft.blizzard.com/en-us/news/24271857",
+   "title": "Diablo IV Patch Notes (3.0) - World of Warcraft - Blizzard Entertainment"
+  },
+  {
+   "url": "https://www.reddit.com/r/PathOfExile2/comments/1n4xc4n/you_know_what_mobs_im_talking_about/",
+   "title": "You know what mobs I'm talking about : r/PathOfExile2 - Reddit"
+  },
+  {
+   "url": "https://conquestcapped.com/guides/path-of-exile-2/defences/",
+   "title": "PoE 2 Defences Explained (1.0): Armour, Evasion, ES, Block"
+  },
+  {
+   "url": "https://www.reddit.com/r/PathOfExile2/comments/1ps7f2j/why_are_there_other_defenses_in_the_game_besides/",
+   "title": "Why are there other defenses in the game besides energy shield?"
+  },
+  {
+   "url": "https://www.reddit.com/r/pathofexile/comments/1b52f0e/if_the_maven_memory_game_was_something_more/",
+   "title": "If the Maven memory game was something more straightforward like"
+  },
+  {
+   "url": "https://www.youtube.com/watch?v=JpVNqMeKAo8",
+   "title": "How To Manage Screen Shake Intensity In Last Epoch - YouTube"
+  },
+  {
+   "url": "https://www.reddit.com/r/LastEpoch/comments/1bd6yfs/can_we_talk_about_how_hostile_looting_is_in_this/",
+   "title": "Can we talk about how hostile looting is in this game? : r/LastEpoch"
+  }
+ ]
+}

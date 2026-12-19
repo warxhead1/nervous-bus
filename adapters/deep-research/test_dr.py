@@ -1981,3 +1981,51 @@ def test_prompt_box_timeout_records_the_layout(tmp_path):
     info = json.loads(next(tmp_path.glob("failed-*/failure.json")).read_text())
     assert info["layout"] == "unknown"
     assert info["landmarks"] == ["heading: Meet the all-new Gemini", "button: Begin"]
+
+
+def test_agent_layout_finished_report_is_detected():
+    """2026-12-19: the report toolbar reads Copy / Docs / Create; there is no Share & Export button."""
+    done = snap("agent_done")
+    assert dr.find_ref(done, "report_done") == "@e103"
+    assert not dr.find_ref(done, "running")
+    assert dr.COMPLETED_TEXT.search(done)
+    assert dr.detect_layout(done) == "agent-2026-12"
+
+
+def test_agent_layout_poll_reads_the_report_with_the_agent_extractor():
+    class Done(FakeOrca):
+        def _snapshot(self):
+            return snap("agent_done")
+    fake = Done(first="running")
+    fake.report = (FIX / "agent_report_dom_result.json").read_text()
+    evals = []
+    orig = fake.__call__
+
+    def call(args):
+        if args[0] == "eval" and "side-panel-deep-research-content" in args[args.index("--expression") + 1]:
+            evals.append("agent")
+            return json.dumps({"ok": True, "result": {"result": fake.report}})
+        return orig(args)
+    clk = Clock()
+    eng = dr.GeminiWebEngine(CFG, runner=call, sleep=clk.sleep, clock=clk.now)
+    eng.browser.page = PAGE
+    raw = eng.poll("abc123def")
+    assert evals == ["agent"] and raw["state"] == "completed"
+    text, _, cites = eng.parse(raw)
+    assert text.startswith("# Keeping Enemy Attack Telegraphs Readable")
+    assert len(cites) >= 20 and all(c["url"].startswith("https://") for c in cites)
+    assert len(raw["consulted"]) == 30
+
+
+def test_agent_report_js_uses_stable_test_ids():
+    js = dr.AGENT_REPORT_JS % (json.dumps(dr.AGENT_REPORT_SELECTOR), json.dumps(dr.AGENT_SOURCE_CARD_SELECTOR))
+    assert "side-panel-deep-research-content" in js and "source-card-" in js
+    assert "thought-accordion" in js and "deep-research-report-title" in js
+
+
+def test_agent_layout_collapsed_report_card_is_found():
+    """A fresh load of a finished conversation shows the report as an "Open <title> in Canvas" button."""
+    collapsed = snap("agent_done_collapsed")
+    assert dr.report_card_ref(collapsed) == "@e49"
+    assert not dr.find_ref(collapsed, "report_done")
+    assert dr.report_card_ref(snap("done_collapsed"))  # the older clickable status still works
