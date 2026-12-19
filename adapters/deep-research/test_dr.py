@@ -18,6 +18,12 @@ sys.modules["dr"] = dr
 spec.loader.exec_module(dr)
 
 FIX = HERE / "fixtures" / "orca"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_vault(tmp_path, monkeypatch):
+    """No test writes the live kb vault: the kb sink's durable claims copy lands under tmp_path."""
+    monkeypatch.setenv("KB_VAULT", str(tmp_path / "vault"))
 PAGE = "page-1"
 CFG = {"engine": "gemini-web", "poll_initial": 5.0, "poll_max": 30.0, "timeout": 100.0,
        "step_timeout": 30.0, "orca_bin": "orca"}
@@ -1447,6 +1453,31 @@ def test_claims_group_by_sentence_and_keep_every_source():
     assert claims[1]["sources"][0]["reason"] == "r3"
 
 
+def test_claims_carry_kb_ids_and_aggregate_verdicts():
+    items = [{"claim_span": "Units  hold a LINE.", "url": "u1", "verdict": "CONFIRMED"},
+             {"claim_span": "units hold a line.", "url": "u2", "verdict": "UNREACHABLE"},
+             {"claim_span": "C2", "url": "u1", "verdict": "CONFIRMED"},
+             {"claim_span": "C2", "url": "u3", "verdict": "REFUTED"}]
+    claims = dr.claims_from_audit({"run_id": "R1", "items": items})
+    assert len(claims) == 2
+    # kb's `claim_id` test pins the same digest: sha256("units hold a line.")[:12].
+    sha = dr.hashlib.sha256(b"units hold a line.").hexdigest()[:12]
+    assert claims[0]["id"] == f"R1#c{sha}"
+    assert [c["verdict"] for c in claims] == ["CONFIRMED", "WEAKENED"]
+    assert [s["url"] for s in claims[0]["sources"]] == ["u1", "u2"]
+
+
+def test_sink_kb_writes_the_claims_sidecar_and_topic_tags(tmp_path):
+    run, rdir = audited(tmp_path)
+    out, _ = dr.sink_kb(run, rdir, "research", False, "unused", render_only=True, topics=["sim/horde"])
+    assert parse_fm(out)["tags"] == ["sim/horde"]
+    out, _ = dr.sink_kb(run, rdir, "research", False, "unused", render_only=True)
+    assert "tags" not in parse_fm(out)
+    sidecar = json.loads((rdir / "kb" / f"{run['run_id']}.claims.json").read_text())
+    assert sidecar["run_id"] == run["run_id"]
+    assert all(c["id"].startswith(run["run_id"] + "#c") and c["verdict"] for c in sidecar["claims"])
+
+
 def test_sink_hearth_writes_sidecar_and_posts_claims(tmp_path):
     run, rdir = _audited_run(tmp_path)
     sent = []
@@ -2029,3 +2060,124 @@ def test_agent_layout_collapsed_report_card_is_found():
     assert dr.report_card_ref(collapsed) == "@e49"
     assert not dr.find_ref(collapsed, "report_done")
     assert dr.report_card_ref(snap("done_collapsed"))  # the older clickable status still works
+
+
+# ---------------------------------------------------------------- claim topics
+
+TAGS = ["sim/horde", "audio", "ux"]
+
+
+def test_parse_judge_output_with_topics():
+    out = '{"verdict": "CONFIRMED", "reason": "ok", "topic": "audio"}'
+    assert dr.parse_judge_output(out, TAGS) == ("CONFIRMED", "ok", "audio")
+    assert dr.parse_judge_output(out.replace("audio", "render/fog"), TAGS)[2] is None
+    assert dr.parse_judge_output(out.replace("audio", "none"), TAGS)[2] is None
+    assert dr.parse_judge_output(out) == ("CONFIRMED", "ok")  # no taxonomy: the old 2-tuple
+
+
+def test_judge_prompt_names_the_topics(tmp_path):
+    seen = tmp_path / "prompt.txt"
+    judge_sh = tmp_path / "judge.sh"
+    judge_sh.write_text(f'#!/bin/sh\ncat > {seen}\necho \'{{"verdict": "WEAKENED", "reason": "r", "topic": "ux"}}\'\n')
+    judge_sh.chmod(0o755)
+    judge = dr.make_command_judge(str(judge_sh), 10, TAGS)
+    assert judge("Markers need 3:1 contrast.", "page") == ("WEAKENED", "r", "ux")
+    assert "TOPICS: sim/horde, audio, ux" in seen.read_text()
+
+
+def test_parse_classify_output():
+    env = json.dumps({"type": "result", "result": 'Here:\n{"topics": {"1": "audio", "2": "none", "3": "bogus"}}'})
+    assert dr.parse_classify_output(env, 3, TAGS) == ["audio", None, None]
+    with pytest.raises(dr.DrError):
+        dr.parse_classify_output("no json", 1, TAGS)
+
+
+def test_audit_takes_claim_topics_from_the_judge_and_classifies_the_rest(tmp_path):
+    run, rdir = completed_run(tmp_path)
+    fetch = fake_fetch({"https://example.org/a": "page a", "https://example.org/b": dr.DrError("HTTP 404")})
+    asked = []
+
+    def judge(claim, page):
+        return "CONFIRMED", "ok", "sim/horde"
+
+    def classify(texts):
+        asked.extend(texts)
+        return ["audio"] * len(texts)
+    audit = dr.audit_run(run, rdir, judge, fetch, classify=classify, taxonomy_version=1)
+    topics = audit["claim_topics"]
+    assert set(topics.values()) == {"sim/horde"}  # every claim had a judged pair
+    assert asked == []
+    assert audit["taxonomy_version"] == 1
+    # A claim whose only page was unreachable has no judge vote: the classifier picks its topic.
+    fetch = fake_fetch({"https://example.org/a": dr.DrError("HTTP 500"), "https://example.org/b": dr.DrError("HTTP 404")})
+    audit = dr.audit_run(run, rdir, judge, fetch, classify=classify, taxonomy_version=1)
+    assert set(audit["claim_topics"].values()) == {"audio"} and len(asked) == len(audit["claim_topics"])
+
+
+def test_majority_vote_breaks_ties_by_first_seen():
+    assert dr.majority(["ux", "audio", "audio", None]) == "audio"
+    assert dr.majority(["ux", "audio"]) == "ux"
+    assert dr.majority([None]) is None
+
+
+def test_classify_run_changes_no_verdicts_and_refreshes_sidecars(tmp_path):
+    run, rdir = _audited_run(tmp_path)
+    vault = tmp_path / "vault"
+    (vault / "arpg" / "research").mkdir(parents=True)
+    side = vault / "arpg" / "research" / f"{run['run_id']}.claims.json"
+    side.write_text("{}")
+    (rdir / "kb").mkdir()
+    (rdir / "kb" / f"{run['run_id']}.claims.json").write_text("{}")
+    before = json.loads((rdir / "audit.json").read_text())
+    res = dr.classify_run(run, rdir, lambda texts: ["ux", "audio"][:len(texts)], 1, project="arpg",
+                          vault_root=vault)
+    after = json.loads((rdir / "audit.json").read_text())
+    assert after["items"] == before["items"] and after["summary"] == before["summary"]
+    assert res["topics"] == {"ux": 1, "audio": 1} and len(res["sidecars"]) == 2
+    claims = json.loads(side.read_text())["claims"]
+    assert [c["topic"] for c in claims] == ["ux", "audio"]
+    assert [c["verdict"] for c in claims] == ["CONFIRMED", "REFUTED"]
+
+
+def test_claims_carry_a_run_independent_content_id():
+    a = dr.claims_from_audit({"run_id": "R1", "items": [{"claim_span": "Same  sentence.", "url": "u", "verdict": "CONFIRMED"}]})
+    b = dr.claims_from_audit({"run_id": "R2", "items": [{"claim_span": "same sentence.", "url": "v", "verdict": "REFUTED"}]})
+    assert a[0]["content_id"] == b[0]["content_id"] and a[0]["id"] != b[0]["id"]
+    assert a[0]["id"] == "R1#" + a[0]["content_id"]
+
+
+def test_kb_sink_tags_are_the_union_of_claim_topics_and_the_claims_file_lands_in_the_vault(tmp_path):
+    run, rdir = audited(tmp_path)
+    ap = rdir / "audit.json"
+    audit = json.loads(ap.read_text())
+    audit["claim_topics"] = {cid: t for cid, t in zip(
+        {dr.claim_id(run["run_id"], it["claim_span"]) for it in audit["items"]}, ["audio", None, "ux"])}
+    ap.write_text(json.dumps(audit))
+    kb, _ = fake_kb(tmp_path)
+    out, _ = dr.sink_kb(run, rdir, "arpg", False, kb, topics=["sim/horde"])
+    tags = parse_fm(out)["tags"]
+    assert tags[0] == "sim/horde" and set(tags) == {"sim/horde"} | {t for t in audit["claim_topics"].values() if t}
+    durable = tmp_path / "vault" / "arpg" / "research" / f"{run['run_id']}.claims.json"
+    assert json.loads(durable.read_text())["run_id"] == run["run_id"]
+    # Render-only never touches the vault.
+    durable.unlink()
+    dr.sink_kb(run, rdir, "arpg", False, kb, render_only=True)
+    assert not durable.exists()
+
+
+def test_sink_claims_only_writes_the_vault_copy(tmp_path):
+    run, rdir = audited(tmp_path)
+    out = dr.sink_claims(run, rdir, "arpg")
+    assert out == tmp_path / "vault" / "arpg" / "research" / f"{run['run_id']}.claims.json"
+    assert len(json.loads(out.read_text())["claims"]) == 2
+    rdir2 = tmp_path / "unaudited"
+    rdir2.mkdir()
+    with pytest.raises(dr.DrError, match="un-audited"):
+        dr.sink_claims(run, rdir2, "arpg")
+
+def test_normalise_text_splits_on_rust_white_space_only():
+    # [input, Rust `split_whitespace().join(" ").to_lowercase()`] pairs, produced by the Rust side.
+    cases = json.loads((HERE / "fixtures" / "claim_norm_cases.json").read_text())
+    assert ["a\x1cb", "a\x1cb"] in cases
+    bad = [(c, dr.normalise_text(c), want) for c, want in cases if dr.normalise_text(c) != want]
+    assert bad == []
