@@ -1,5 +1,5 @@
 [Unit]
-Description=frontier-radar poll, rescore and triage (oneshot)
+Description=frontier-radar poll (no model calls)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,6 @@ Wants=network-online.target
 Type=oneshot
 Environment=FRONTIER_RADAR_STATE=%h/.local/state/frontier-radar/radar.db
 ExecStart=%h/projects/nervous-bus/adapters/frontier-radar/frontier-radar poll
-ExecStart=%h/projects/nervous-bus/adapters/frontier-radar/frontier-radar triage
 TimeoutStartSec=30min
 Nice=10
 SyslogIdentifier=frontier-radar

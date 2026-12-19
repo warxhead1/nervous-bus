@@ -1,5 +1,5 @@
 [Unit]
-Description=frontier-radar poll and triage every 6 hours
+Description=frontier-radar poll every 6 hours (triage runs daily in frontier-radar-triage)
 
 [Timer]
 OnBootSec=10min

@@ -12,8 +12,9 @@ CLI at `adapters/frontier-radar/frontier-radar`. State is one sqlite file: `--st
 | What changed this week? | `frontier-radar digest --days 7 --max 7 --dry-run` (prints, marks nothing) |
 | Write this week's digest | `frontier-radar digest` (file in `<state dir>/digests/`, marks items as digested) |
 | Put the digest in the kb inbox | `frontier-radar digest --kb` (exits 3 and ingests nothing if `kb ingest --help` has no `--tier`) |
+| Publish the digest to Hearth | `frontier-radar digest --hearth` (promotes the file with `hearth-artifact`; exits 4 on failure, the file stays) |
 | Fetch new items now | `frontier-radar poll` (add `--source ID`, `--force`) |
-| Classify new items | `frontier-radar triage` (runs `claude -p --model haiku` by default, `--cmd` or `$FRONTIER_RADAR_TRIAGE_CMD` overrides) |
+| Classify new items | `frontier-radar triage` (daily timer; one `claude -p --model haiku` call per 30 items, `--cmd` or `$FRONTIER_RADAR_TRIAGE_CMD` overrides; events untriaged after 14 days become `expired`; `triage_cap_per_day` in `sources.toml` caps a noisy source) |
 | Refresh engagement numbers | `frontier-radar rescore` (snapshots at T+24h and T+72h) |
 | Is a source dead, moved or failing? | `frontier-radar status` (open redirect, stale and error alarms) |
 | What did triage doubt? | `frontier-radar review`, then `--promote KEY` or `--drop KEY` |

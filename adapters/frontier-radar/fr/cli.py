@@ -12,16 +12,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import USER_AGENT
-from .digest import DEFAULT_MAX, KbRefused, build_digest
+from .digest import DEFAULT_MAX, KbRefused, build_digest, deliver_to_hearth
 from .fetch import Fetcher, Throttle
 from .poll import DEFAULT_MAX_AGE_DAYS, poll_all
 from .scoring import rescore
 from .sources import DEFAULT_PATH, load_sources
 from .store import Store, default_state_path, iso
-from .triage import DEFAULT_MIN_CONFIDENCE, triage
+from .triage import BATCH_SIZE, DEFAULT_LIMIT, DEFAULT_MIN_CONFIDENCE, triage
 
 NERVOUS_BIN = os.environ.get("NERVOUS_BIN", str(Path(__file__).resolve().parents[3] / "sdk" / "shell" / "nervous"))
 EXIT_KB_REFUSED = 3
+EXIT_HEARTH_FAILED = 4
 
 
 def publish(channel: str, payload: dict) -> bool:
@@ -88,8 +89,9 @@ def cmd_rescore(a, store, now) -> int:
 
 
 def cmd_triage(a, store, now) -> int:
+    caps = {s.id: s.triage_cap_per_day for s in load_sources(a.sources) if s.triage_cap_per_day >= 0}
     counts = triage(store, now, cmd=a.cmd, limit=a.limit, min_confidence=a.min_confidence,
-                    publish=make_item_publisher(store, not a.no_publish))
+                    publish=make_item_publisher(store, not a.no_publish), batch_size=a.batch_size, caps=caps)
     print(json.dumps(counts))
     return 1 if counts["errors"] and not (counts["digest"] + counts["review"] + counts["dropped"]) else 0
 
@@ -97,7 +99,8 @@ def cmd_triage(a, store, now) -> int:
 def cmd_digest(a, store, now) -> int:
     out_dir = Path(a.out_dir) if a.out_dir else store.path.parent / "digests"
     try:
-        res = build_digest(store, now, a.days, a.max, out_dir, a.kb, a.dry_run, a.include_fresh)
+        groups = {s.id: s.release_group for s in load_sources(a.sources) if s.release_group}
+        res = build_digest(store, now, a.days, a.max, out_dir, a.kb, a.dry_run, a.include_fresh, release_groups=groups)
     except KbRefused as e:
         sys.stderr.write(f"frontier-radar: {e}\n")
         return EXIT_KB_REFUSED
@@ -105,8 +108,15 @@ def cmd_digest(a, store, now) -> int:
     if not a.dry_run and not a.no_publish:
         publish("research.radar.digest.v1", {
             "generated_at": iso(now), "window_days": a.days, "max_items": a.max, "item_count": len(res["items"]),
-            "event_keys": [e["event_key"] for e in res["items"]], "review_count": res["review_count"],
+            "event_keys": [k for e in res["items"] for k in (e.get("_members") or [e["event_key"]])], "review_count": res["review_count"],
             "path": res["path"].name if res["path"] else None, "kb_ingested": res["kb_ingested"]})
+    if a.hearth and res["path"]:
+        try:
+            receipt = deliver_to_hearth(res["path"], now, len(res["items"]))
+        except RuntimeError as e:
+            sys.stderr.write(f"frontier-radar: {e}. The digest file is kept at {res['path']}.\n")
+            return EXIT_HEARTH_FAILED
+        sys.stderr.write(f"[frontier-radar] hearth: {receipt[:300]}\n")
     return 0
 
 
@@ -127,7 +137,8 @@ def cmd_review(a, store, now) -> int:
 
 def cmd_status(a, store, now) -> int:
     alarms = store.open_alarms()
-    lanes = {r[0] or "untriaged": r[1] for r in store.db.execute("SELECT lane, COUNT(*) FROM events GROUP BY lane")}
+    lanes = {r[0]: r[1] for r in store.db.execute(
+        "SELECT COALESCE(lane, CASE status WHEN 'new' THEN 'untriaged' ELSE status END), COUNT(*) FROM events GROUP BY 1")}
     if a.json:
         print(json.dumps({"alarms": alarms, "events_by_lane": lanes}))
     else:
@@ -162,7 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("triage", help="classify new events through a command against profile.md")
     p.add_argument("--cmd", help="classifier command (default $FRONTIER_RADAR_TRIAGE_CMD or claude -p --model haiku)")
-    p.add_argument("--limit", type=int, default=25)
+    p.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="max items sent to the model per run")
+    p.add_argument("--batch-size", type=int, default=BATCH_SIZE, help="items per model call")
     p.add_argument("--min-confidence", type=float, default=DEFAULT_MIN_CONFIDENCE)
     p.add_argument("--no-publish", action="store_true")
     p.set_defaults(fn=cmd_triage)
@@ -171,6 +183,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--days", type=int, default=7)
     p.add_argument("--max", type=int, default=DEFAULT_MAX, help="attention budget (items)")
     p.add_argument("--out-dir")
+    p.add_argument("--hearth", action="store_true",
+                   help="also publish the digest file as a Hearth artifact (hearth-artifact promote); failure exits 4")
     p.add_argument("--kb", action="store_true", help="ingest into kb inbox tier (refuses when kb lacks --tier)")
     p.add_argument("--dry-run", action="store_true", help="print only; mark nothing as digested")
     p.add_argument("--include-fresh", action="store_true", help="include events younger than 24h")
