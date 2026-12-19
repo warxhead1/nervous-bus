@@ -36,18 +36,32 @@ def render_text(s, top=8):
                  psi.get("cpu_some_avg10", 0), psi.get("cpu_some_avg60", 0),
                  psi.get("memory_some_avg10", 0), psi.get("memory_some_avg60", 0),
                  psi.get("io_some_avg10", 0), psi.get("io_some_avg60", 0)),
-             "", f"  {'PROJECT':34} {'NOW':>6} {'AVG':>6} {'RSS':>8} {'ANON':>8} {'SWAP':>8} {'PROCS':>6}  {'POLICY':13} TOP"]
+             "", f"  {'PROJECT':34} {'NOW':>6} {'AVG':>6} {'1H':>6} {'MEM':>8} {'SWAP':>8} {'GPU':>6} {'PROCS':>6}  {'POLICY':13} TOP"]
     pol = (s.get("priority") or {})
     if pol:
         m = pol["mode"]
         lines.insert(2, f"  game-priority-watch: {m['mode']} {m['detail'][:90]}  (read-only view; it owns CPUWeight)")
-    rows = sorted(s["projects"].items(), key=lambda kv: (-kv[1]["cores"], -kv[1]["rss"]))[:top]
+    cgroup = bool(s.get("memory"))
+
+    def mem(r):
+        return r.get("mem", 0) if cgroup else r["rss"]
+
+    def swap(r):
+        return r.get("cg_swap", 0) if cgroup else r["swap"]
+
+    h1 = s.get("cores_1h") or {}
+    rows = sorted(s["projects"].items(), key=lambda kv: (-kv[1]["cores"], -mem(kv[1])))[:top]
+    rows += sorted(((k, v) for k, v in s["projects"].items() if (k, v) not in rows),
+                   key=lambda kv: -(mem(kv[1]) + swap(kv[1])))[:top]
     for name, r in rows:
         tops = ", ".join(f"{t['comm']}:{t['pid']}" for t in r["top"] if t["cores"] > 0.01)
         avg = f"{r['cores_int']:6.2f}" if r.get("cores_int") is not None else f"{'-':>6}"
-        lines.append(f"  {name[:34]:34} {r['cores']:6.2f} {avg} {human(r['rss']):>8} "
-                     f"{human(r.get('anon', 0)):>8} {human(r['swap']):>8} {r['nproc']:6d}  "
+        hour = f"{h1[name]:6.2f}" if name in h1 else f"{'-':>6}"
+        gpu = f"{r['gpu_mb']}M" if r.get("gpu_mb") else "-"
+        lines.append(f"  {name[:34]:34} {r['cores']:6.2f} {avg} {hour} {human(mem(r)):>8} "
+                     f"{human(swap(r)):>8} {gpu:>6} {r['nproc']:6d}  "
                      f"{hl_gpw.label((pol.get('projects') or {}).get(name)):13} {tops}")
+    lines.insert(len(lines) - len(rows) - 1, _memory_line(s))
     if s.get("agents"):
         lines += ["", "  agent sessions:", render_agents(s["agents"], 6)]
     if s.get("unknown_share") or (s.get("unknown") or {}).get("nproc"):
@@ -76,6 +90,18 @@ def render_text(s, top=8):
                     f"{u['unit']} {u['refault_anon_s']:.0f}/s" for u in causes["thrashing_units"][:3])
                    if causes["thrashing_units"] else ""))
     return "\n".join(lines)
+
+
+def _memory_line(s):
+    m, g = s.get("memory"), s.get("gpu") or {}
+    if not m:
+        return "  MEM/SWAP = process RSS/VmSwap (no cgroup tree read)"
+    gpu = f"   gpu {g['used_mb']}/{g['total_mb']}M ({g.get('unattributed_mb', 0)}M unattributed)" \
+        if g.get("state") == "ok" else f"   gpu {g.get('reason', 'unavailable')}"
+    return (f"  MEM = cgroup memory.current minus inactive page cache (the docker stats figure; shared memory "
+            f"counted once). cgroups hold {human(m['total_mem'])} + {human(m['total_swap'])} swap, "
+            f"{human(m['unattributed_mem'])} unattributed, "
+            f"zram holds {human(m.get('zram_bytes', 0))} RAM{gpu}")
 
 
 def render_agents(agents, top=12):

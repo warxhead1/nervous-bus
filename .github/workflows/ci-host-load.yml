@@ -6,6 +6,7 @@ on:
     paths:
       - 'adapters/host-load/**'
       - 'schemas/bus.system.resource.sample.*.json'
+      - 'schemas/bus.host.load.*.json'
       - 'adapters/needs-you/**'
       - 'schemas/agent.attention.*.json'
       - 'adapters/argshape/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'adapters/host-load/**'
       - 'schemas/bus.system.resource.sample.*.json'
+      - 'schemas/bus.host.load.*.json'
       - 'adapters/needs-you/**'
       - 'schemas/agent.attention.*.json'
       - 'adapters/argshape/**'

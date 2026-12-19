@@ -42,8 +42,11 @@ def unit_of(relpath):
     return parts[-1] if parts else (relpath.rsplit("/", 1)[-1] or "/")
 
 
-def read_cgroups(root=CG_ROOT, limit=4000):
-    """{relpath: counters} for every LEAF cgroup that has a memory controller (parents would double count)."""
+def read_cgroups(root=CG_ROOT, limit=4000, tree=False):
+    """{relpath: counters} for every LEAF cgroup that has a memory controller (parents would double count).
+
+    tree=True keeps the parents too (hl_cgmem needs them to find memory charged above the leaves); pass that
+    result through ``leaves`` before using it for paging rates."""
     found = {}
     for dirpath, dirs, files in os.walk(root):
         if "memory.stat" not in files:
@@ -58,9 +61,14 @@ def read_cgroups(root=CG_ROOT, limit=4000):
                       "refault_file": st.get("workingset_refault_file", 0),
                       "high": ev.get("high", 0),
                       "mem_current": _int(os.path.join(dirpath, "memory.current")),
-                      "swap_current": _int(os.path.join(dirpath, "memory.swap.current"))}
+                      "swap_current": _int(os.path.join(dirpath, "memory.swap.current")),
+                      "inactive_file": st.get("inactive_file", 0)}
         if len(found) >= limit:
             break
+    return found if tree else leaves(found)
+
+
+def leaves(found):
     parents = set()
     for path in found:
         while "/" in path:
