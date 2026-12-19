@@ -5,7 +5,8 @@ detectors for wasted load. Separate from `system-resource` on purpose: that adap
 "no process inspection". Never signals or reweights anything; `~/.local/bin/game-priority-watch`
 owns policy (this adapter only reads its state).
 
-    who-is-loading                       # sample 3s: top projects + flagged inefficiencies
+    who-is-loading                       # sample 3s: top projects + flagged inefficiencies (AVG and 1H from
+                                         # the timer's history, read-only)
     who-is-loading --json
     who-is-loading --agents [--hours N]  # per agent session; --hours reads history
     who-is-loading --who TEXT            # every process of an agent/project/command
@@ -29,10 +30,41 @@ the shortfall is processes that started and exited between runs without ever bei
 
 ## Attribution
 
-Order: docker compose label (verbatim) > cwd under `~/projects/<p>`, `~/data2/worktrees/<p>/...`,
-`~/data2/orca/<p>` > such a path in argv > cgroup unit (`unit:<name>`) > `kernel` (kernel threads) >
-`user-session` > `unknown`. A process whose cwd is unreadable falls back to its cgroup, and docker scope
-members get a bounded `docker inspect` lookup. The residual `unknown` is printed with its reasons.
+Order: model server (`model:<unit>`: llama-server, ollama, vllm or a unit named for one, whatever its cwd) >
+docker container owner > cwd under `~/projects/<p>`, `~/data2/worktrees/<p>/...`, `~/data2/orca/<p>` > such a
+path in argv > cgroup unit (`unit:<name>`) > `kernel` (kernel threads) > `user-session` > `unknown`. A process
+whose cwd is unreadable falls back to its cgroup. The residual `unknown` is printed with its reasons.
+
+Container owner: a local override (`~/.config/nervous-bus/host-load/container-owners.json`,
+`[{"match": "<name glob>", "project": "<repo>"}]`) > a hand-picked container name that starts with a repo in
+`~/projects` (`hearthsite-pg`; `tachyonac-pg` is the one repo starting `tachyonac-`) > the compose file's
+directory > the compose project label > `container:<name>`. A compose-generated name (`deploy-postgres-1`)
+starts with its label and says nothing, so the directory decides. `docker ps` lists the containers; a scope
+it missed gets one bounded `docker inspect`.
+
+Dashboard groups: project (repos, their containers included), model, game (Steam, GeForce NOW), service
+(`unit:`, `container:`), system (kernel, user-session, unknown, unattributed, ~other).
+
+## Memory: cgroup charges, not RSS
+
+RSS counts a shared page once per process that maps it, so a Postgres container's backends sum to several
+times what its cgroup holds. MEM is therefore the cgroup's memory.current minus
+inactive_file (the figure `docker stats` shows), CACHE is that inactive_file and SWAP is memory.swap.current.
+Each cgroup's own charge (its memory.current minus its children's) is split across the projects of the
+processes in it by RSS (swap by VmSwap). A cgroup with no process goes to the one project below it, else to
+`unattributed`, itemised by top-level slice (page cache reparented from finished builds lands there). The rows
+plus `unattributed` equal the top-level cgroups' memory.current, up to the noise of non-atomic reads. RAM that zram holds for compressed swap is charged to no cgroup and is
+reported on its own. RSS/ANON/VmSwap stay in `--json` and history.
+
+The timer also records the top 15 cgroups by memory+swap each run (`cgroup_top` table) and the host totals
+(`host_mem`). That replaces `~/.local/bin/host-memory-recorder`: one writer. Disable it once this is live
+(`systemctl --user disable --now host-memory-recorder.service`).
+
+## GPU
+
+VRAM per process from `nvidia-smi -q -d PIDS,MEMORY` (graphics and compute contexts; `--query-compute-apps`
+misses graphics clients). No query starts while an earlier nvidia-smi sits in D state. VRAM no listed process
+explains (driver reserve, pids outside the scan) is `unattributed_mb`.
 
 Agent sessions: key `<project>/<worktree>` or `claude@<project>#<pid>`. Resolved from a live claude/codex
 ancestor, else the worktree path in cwd/argv, else (flagged pids only) an allow-listed environ read:
@@ -57,6 +89,10 @@ and args match), `memory_pressure`, `cpu_pressure`. Thresholds: `hl_detect.DEFAU
 
 ## Outputs
 
+- Bus: `bus.host.load.projects.v1` every `--emit` run (about once a minute): the dashboard table. Rows by
+  memory with CPU now (mean since the previous run) and over the last hour, paging, VRAM, containers, the
+  game-priority-watch mode and the current warn/crit findings; small rows fold into `~other`. About 6.5 KB.
+  Hearth persists it and serves the latest one at `GET /api/system/host-load`.
 - Bus: `bus.host.load.finding.v1` on level change only (2-sample confirm, 6 h reminder, recovery event,
   retry on publish failure). Critical orphan_cpu / memory_pressure also publish `bus.notify.v1`.
   Publishing goes through `nervous publish`, never raw XADD.

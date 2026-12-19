@@ -6,8 +6,10 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import hl_cgmem
 import hl_detect
 import hl_agents
+import hl_gpu
 import hl_gpw
 import hl_interval
 import hl_paging
@@ -20,6 +22,21 @@ MIN_CORES, MIN_RSS = 0.01, 64 * 1024 * 1024
 OTHER = "~other"
 
 
+def zram_bytes(sys_block="/sys/block"):
+    """RAM held by zram swap devices (mm_stat mem_used_total). No cgroup is charged for it."""
+    total = 0
+    try:
+        names = [n for n in os.listdir(sys_block) if n.startswith("zram")]
+    except OSError:
+        return 0
+    for n in names:
+        try:
+            total += int((Path(sys_block) / n / "mm_stat").read_text().split()[2])
+        except (OSError, ValueError, IndexError):
+            pass
+    return total
+
+
 def uptime(proc_root):
     try:
         return float((Path(proc_root) / "uptime").read_text().split()[0])
@@ -29,7 +46,7 @@ def uptime(proc_root):
 
 def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=time.sleep,
            cfg=None, exists=os.path.exists, prev=None, now=time.time, inspect=None, service_probe=None,
-           cg_root=None, env_reader=None, priority=None):
+           cg_root=None, env_reader=None, priority=None, gpu=None, sys_block=None):
     """Two scans `interval` apart. `cores` is the mean over that window ("instant"); `cores_int`
     is the mean over the whole gap since the `prev` snapshot (None without one). RSS/swap are the 2nd scan."""
     psi_root = psi_root or os.path.join(proc_root, "pressure")
@@ -43,9 +60,10 @@ def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=ti
     after = hl_procs.scan(proc_root)
     wall = max(time.monotonic() - t0, 1e-6) if sleep is time.sleep else interval
     mem1 = hl_procs.read_mem(proc_root)
-    cg1 = hl_paging.read_cgroups(cg_root) if cg_root else {}
+    cg_tree = hl_paging.read_cgroups(cg_root, tree=True) if cg_root else {}
+    cg1 = hl_paging.leaves(cg_tree)
     if docker is None:
-        docker = hl_procs.docker_projects()
+        docker = hl_procs.docker_containers()
     elif inspect is None:
         inspect = _no_inspect          # a caller that supplied the container map gets no docker calls
     hl_procs.attribute(after, docker, inspect)
@@ -68,7 +86,8 @@ def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=ti
                               hl_paging.vm_rates(mem0, mem1, wall), vm_int,
                               hl_paging.cgroup_deltas(cg0, cg1, wall), cg_int)
     projects = defaultdict(lambda: {"cores": 0.0, "cores_int": None, "rss": 0, "anon": 0, "swap": 0,
-                                    "nproc": 0, "majflt_s": 0.0, "majflt_int": None, "top": []})
+                                    "nproc": 0, "majflt_s": 0.0, "majflt_int": None, "top": [],
+                                    "mem": 0, "cache": 0, "cg_swap": 0, "gpu_mb": 0, "containers": set()})
     for p in after.values():
         row = projects[p.project]
         row["cores"] += cores.get(p.pid, 0.0)
@@ -81,6 +100,31 @@ def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=ti
             row["cores_int"] = (row["cores_int"] or 0.0) + integ.get(p.pid, {}).get("cores", 0.0)
             row["majflt_int"] = (row["majflt_int"] or 0.0) + integ.get(p.pid, {}).get("majflt_s", 0.0)
         row["top"].append((cores.get(p.pid, 0.0), p.pid, p.comm))
+        if p.container:
+            row["containers"].add(p.container)
+    mem_rows, mem_info = hl_cgmem.attribute(cg_tree, after) if cg_tree else ({}, None)
+    for name, m in mem_rows.items():
+        projects[name].update(mem=m["mem"], cache=m["cache"], cg_swap=m["swap"])
+    if mem_info:
+        u = projects[hl_cgmem.UNATTRIBUTED]
+        u.update(mem=sum(r["mem"] for r in mem_info["unattributed_by_slice"].values()),
+                 cache=sum(r["cache"] for r in mem_info["unattributed_by_slice"].values()),
+                 cg_swap=mem_info["unattributed_swap"])
+        mem_info.update(zram_bytes=zram_bytes(sys_block or "/sys/block") if (sys_block or proc_root == "/proc") else 0,
+                        mem_total=mem1.get("mem_total", 0), mem_available=mem1.get("mem_available", 0),
+                        swap_used=mem1.get("swap_total", 0) - mem1.get("swap_free", 0),
+                        top_cgroups=hl_cgmem.top_cgroups(cg_tree))
+    if gpu is None:
+        gpu = hl_gpu.query(after) if proc_root == "/proc" else {"state": "unavailable", "reason": "not collected"}
+    gpu_rows, gpu_unatt = hl_gpu.attribute(gpu, after)
+    for name, mb in gpu_rows.items():
+        projects[name]["gpu_mb"] = mb
+    gpu_info = {k: v for k, v in gpu.items() if k != "procs"}
+    if gpu_unatt is not None:
+        gpu_info["unattributed_mb"] = gpu_unatt
+    for name, row in projects.items():
+        row["group"] = hl_procs.group_of(name)
+        row["containers"] = sorted(row["containers"])
     for row in projects.values():
         row["top"] = [{"pid": pid, "comm": comm, "cores": round(c, 3)}
                       for c, pid, comm in sorted(row["top"], reverse=True)[:3]]
@@ -106,7 +150,7 @@ def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=ti
     return {"ts": ts, "wall_s": round(wall, 3), "psi": psi, "mem": mem1,
             "projects": dict(projects), "findings": findings, "nprocs": len(after),
             "unknown_share": _unknown_share(projects), "unknown": unknown_detail(after, cores), "interval": integ_info,
-            "excused_services": notes.get("excused", []), "paging": paging, "agents": agents[:25], "priority": priority() if priority else None,
+            "excused_services": notes.get("excused", []), "paging": paging, "memory": mem_info, "gpu": gpu_info, "agents": agents[:25], "priority": priority() if priority else None,
             "_procs": after, "_cores": cores,
             "_cores_int": {pid: v["cores"] for pid, v in integ.items()} if integ is not None else {},
             "_snapshot": {**hl_interval.snapshot(after, ts, up, boot, busy), "cg": cg1,
@@ -142,6 +186,29 @@ def public(s):
     return {k: v for k, v in s.items() if not k.startswith("_")}
 
 
+def load_snapshot_ro(path=DEFAULT_DB):
+    """The last --record snapshot, read-only, so an interactive run gets an AVG without moving the baseline."""
+    if not Path(path).exists():
+        return None
+    try:
+        h = History.__new__(History)
+        h.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        return h.load_snapshot()
+    except sqlite3.Error:
+        return None
+
+
+def cores_avg_ro(since, path=DEFAULT_DB):
+    if not Path(path).exists():
+        return {}
+    try:
+        h = History.__new__(History)
+        h.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        return h.cores_avg(since)
+    except sqlite3.Error:
+        return {}
+
+
 class History:
     def __init__(self, path=DEFAULT_DB):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -170,12 +237,19 @@ class History:
           pswpout INTEGER, pgmajfault INTEGER);
         CREATE TABLE IF NOT EXISTS interval_stat (ts REAL PRIMARY KEY, interval_s REAL, observed_cores REAL,
           system_busy_cores REAL, coverage REAL, unattributed_cores REAL, unknown_cores REAL,
-          unknown_nproc INTEGER, swap_in_s REAL, swap_out_s REAL);""")
+          unknown_nproc INTEGER, swap_in_s REAL, swap_out_s REAL);
+        CREATE TABLE IF NOT EXISTS host_mem (ts REAL PRIMARY KEY, cgroup_mem INTEGER, cgroup_swap INTEGER,
+          unattributed_mem INTEGER, zram INTEGER, mem_total INTEGER, mem_available INTEGER, swap_used INTEGER,
+          gpu_used_mb INTEGER, gpu_total_mb INTEGER);
+        CREATE TABLE IF NOT EXISTS cgroup_top (ts REAL NOT NULL, cg TEXT NOT NULL, mem INTEGER, swap INTEGER,
+          PRIMARY KEY(ts, cg));""")
         for col, typ in (("child_ticks", "INTEGER DEFAULT 0"), ("ppid", "INTEGER DEFAULT 0")):
             have = {r[1] for r in self.db.execute("PRAGMA table_info(proc_snapshot)")}
             if col not in have:
                 self.db.execute(f"ALTER TABLE proc_snapshot ADD COLUMN {col} {typ}")
-        for col, typ in (("cores_int", "REAL"), ("anon", "INTEGER"), ("majflt_s", "REAL"), ("majflt_int", "REAL")):
+        for col, typ in (("cores_int", "REAL"), ("anon", "INTEGER"), ("majflt_s", "REAL"), ("majflt_int", "REAL"),
+                         ("mem", "INTEGER"), ("cache", "INTEGER"), ("cg_swap", "INTEGER"), ("gpu_mb", "INTEGER"),
+                         ("grp", "TEXT")):
             have = {r[1] for r in self.db.execute("PRAGMA table_info(project)")}
             if col not in have:
                 self.db.execute(f"ALTER TABLE project ADD COLUMN {col} {typ}")
@@ -187,21 +261,32 @@ class History:
                 ts, p.get("cpu_some_avg10"), p.get("cpu_some_avg60"), p.get("memory_some_avg10"),
                 p.get("memory_full_avg10"), p.get("io_some_avg10"), p.get("io_full_avg10"),
                 m.get("swap_total", 0) - m.get("swap_free", 0), m.get("mem_available")))
-            cols = "(ts,project,cores,rss,swap,nproc,cores_int,anon,majflt_s,majflt_int)"
-            ins = f"INSERT OR REPLACE INTO project {cols} VALUES (?,?,?,?,?,?,?,?,?,?)"
+            cols = "(ts,project,cores,rss,swap,nproc,cores_int,anon,majflt_s,majflt_int,mem,cache,cg_swap,gpu_mb,grp)"
+            ins = f"INSERT OR REPLACE INTO project {cols} VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             fold = {"cores": 0.0, "rss": 0, "swap": 0, "nproc": 0, "cores_int": 0.0, "anon": 0,
-                    "majflt_s": 0.0, "majflt_int": 0.0}
+                    "majflt_s": 0.0, "majflt_int": 0.0, "mem": 0, "cache": 0, "cg_swap": 0, "gpu_mb": 0}
             for name, r in s["projects"].items():
-                if r["cores"] >= MIN_CORES or r["rss"] >= MIN_RSS or name in ("unknown", "kernel"):
+                if (r["cores"] >= MIN_CORES or r["rss"] >= MIN_RSS or name in ("unknown", "kernel", "unattributed")
+                        or (r.get("mem") or 0) + (r.get("cg_swap") or 0) >= MIN_RSS or r.get("gpu_mb")):
                     self.db.execute(ins, (ts, name, r["cores"], r["rss"], r["swap"], r["nproc"],
                                           r.get("cores_int"), r.get("anon"), r.get("majflt_s"),
-                                          r.get("majflt_int")))
+                                          r.get("majflt_int"), r.get("mem"), r.get("cache"), r.get("cg_swap"),
+                                          r.get("gpu_mb"), r.get("group")))
                 else:
                     for k in fold:
                         fold[k] += r.get(k) or 0
-            if fold["nproc"]:
+            if fold["nproc"] or fold["mem"]:
                 self.db.execute(ins, (ts, OTHER, fold["cores"], fold["rss"], fold["swap"], fold["nproc"],
-                                      fold["cores_int"], fold["anon"], fold["majflt_s"], fold["majflt_int"]))
+                                      fold["cores_int"], fold["anon"], fold["majflt_s"], fold["majflt_int"],
+                                      fold["mem"], fold["cache"], fold["cg_swap"], fold["gpu_mb"], "system"))
+            mi, gp = s.get("memory") or {}, s.get("gpu") or {}
+            if mi:
+                self.db.execute("INSERT OR REPLACE INTO host_mem VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    ts, mi.get("total_mem"), mi.get("total_swap"), mi.get("unattributed_mem"), mi.get("zram_bytes"),
+                    mi.get("mem_total"), mi.get("mem_available"), mi.get("swap_used"), gp.get("used_mb"),
+                    gp.get("total_mb")))
+                self.db.executemany("INSERT OR REPLACE INTO cgroup_top VALUES (?,?,?,?)",
+                                    [(ts, c["cg"], c["mem"], c["swap"]) for c in mi.get("top_cgroups", [])])
             for f in s["findings"]:
                 self.db.execute("INSERT INTO finding VALUES (?,?,?,?,?,?,?,?)", (
                     ts, f["kind"], f["severity"], f["project"], f["summary"], f["cpu_cores"],
@@ -220,7 +305,7 @@ class History:
             if s.get("_snapshot"):
                 self.save_snapshot(s["_snapshot"], s.get("_procs") or {})
             cut = time.time() - retention_days * 86400
-            for t in ("psi", "project", "finding", "interval_stat", "agent"):
+            for t in ("psi", "project", "finding", "interval_stat", "agent", "host_mem", "cgroup_top"):
                 self.db.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
 
     def save_snapshot(self, snap, procs):
@@ -294,6 +379,14 @@ class History:
             "SELECT kind,severity,project,summary,cpu_cores FROM finding WHERE ts=?", (ts,))]
         psi = self.psi_series(ts)[-1:] or [{}]
         return {"ts": ts, "projects": projects, "findings": findings, "psi": psi[0]}
+
+    def cores_avg(self, since):
+        """{project: mean cores} over the recorded samples since `since`; a sample without the project counts 0."""
+        n = self.db.execute("SELECT COUNT(DISTINCT ts) FROM project WHERE ts>=?", (since,)).fetchone()[0]
+        if not n:
+            return {}
+        return {name: (total or 0.0) / n for name, total in self.db.execute(
+            "SELECT project, SUM(COALESCE(cores_int, cores)) FROM project WHERE ts>=? GROUP BY project", (since,))}
 
     def recent_findings(self, since, limit=30):
         cur = self.db.execute("SELECT ts,kind,severity,project,summary,cpu_cores FROM finding "
