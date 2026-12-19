@@ -113,6 +113,7 @@ def sample(proc_root="/proc", psi_root=None, interval=3.0, docker=None, sleep=ti
         mem_info.update(zram_bytes=zram_bytes(sys_block or "/sys/block") if (sys_block or proc_root == "/proc") else 0,
                         mem_total=mem1.get("mem_total", 0), mem_available=mem1.get("mem_available", 0),
                         swap_used=mem1.get("swap_total", 0) - mem1.get("swap_free", 0),
+                        swap_total=mem1.get("swap_total", 0),
                         top_cgroups=hl_cgmem.top_cgroups(cg_tree))
     if gpu is None:
         gpu = hl_gpu.query(after) if proc_root == "/proc" else {"state": "unavailable", "reason": "not collected"}
