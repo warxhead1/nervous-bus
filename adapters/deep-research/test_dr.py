@@ -1439,6 +1439,31 @@ def test_claims_group_by_sentence_and_keep_every_source():
     assert claims[1]["sources"][0]["reason"] == "r3"
 
 
+def test_claims_carry_kb_ids_and_aggregate_verdicts():
+    items = [{"claim_span": "Units  hold a LINE.", "url": "u1", "verdict": "CONFIRMED"},
+             {"claim_span": "units hold a line.", "url": "u2", "verdict": "UNREACHABLE"},
+             {"claim_span": "C2", "url": "u1", "verdict": "CONFIRMED"},
+             {"claim_span": "C2", "url": "u3", "verdict": "REFUTED"}]
+    claims = dr.claims_from_audit({"run_id": "R1", "items": items})
+    assert len(claims) == 2
+    # kb's `claim_id` test pins the same digest: sha256("units hold a line.")[:12].
+    sha = dr.hashlib.sha256(b"units hold a line.").hexdigest()[:12]
+    assert claims[0]["id"] == f"R1#c{sha}"
+    assert [c["verdict"] for c in claims] == ["CONFIRMED", "WEAKENED"]
+    assert [s["url"] for s in claims[0]["sources"]] == ["u1", "u2"]
+
+
+def test_sink_kb_writes_the_claims_sidecar_and_topic_tags(tmp_path):
+    run, rdir = audited(tmp_path)
+    out, _ = dr.sink_kb(run, rdir, "research", False, "unused", render_only=True, topics=["sim/horde"])
+    assert parse_fm(out)["tags"] == ["sim/horde"]
+    out, _ = dr.sink_kb(run, rdir, "research", False, "unused", render_only=True)
+    assert "tags" not in parse_fm(out)
+    sidecar = json.loads((rdir / "kb" / f"{run['run_id']}.claims.json").read_text())
+    assert sidecar["run_id"] == run["run_id"]
+    assert all(c["id"].startswith(run["run_id"] + "#c") and c["verdict"] for c in sidecar["claims"])
+
+
 def test_sink_hearth_writes_sidecar_and_posts_claims(tmp_path):
     run, rdir = _audited_run(tmp_path)
     sent = []

@@ -1401,7 +1401,7 @@ def source_prefix(run):
     return "gemini-interactions" if run.get("engine") == "gemini-deep-research" else "gemini-web"
 
 
-def build_frontmatter(run, audit, project, confidence=0.3):
+def build_frontmatter(run, audit, project, confidence=0.3, topics=()):
     if audit is None:
         sources = list({c["url"]: {"url": c["url"], "fetched_at": None, "verdict": "UNAUDITED"}
                         for c in run["citations"]}.values())
@@ -1415,6 +1415,7 @@ def build_frontmatter(run, audit, project, confidence=0.3):
         "sources": sources,
         "audit": audit["summary"]["claims"] if audit else "unaudited",
         "half_life_days": 90, "created": run["finished"] or now_iso(),
+        **({"tags": list(topics)} if topics else {}),
     }
 
 
@@ -1432,7 +1433,7 @@ def kb_supports_tier(kb_bin):
     return "--tier" in (p.stdout + p.stderr)
 
 
-def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, confidence=0.3):
+def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, confidence=0.3, topics=()):
     if run["status"] != "completed":
         raise DrError(f"run is {run['status']}, nothing to sink")
     ap = rdir / "audit.json"
@@ -1442,11 +1443,14 @@ def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, conf
     if not render_only and not kb_supports_tier(kb_bin):
         raise DrError("refusing to ingest: `kb ingest --help` does not list --tier, so the entry would "
                       "land in the promoted tier. Upgrade kb, or use --render-only")
-    fm = build_frontmatter(run, audit, project, confidence)
+    fm = build_frontmatter(run, audit, project, confidence, topics)
     md = render_markdown(fm, run["report_md"] or (rdir / "report.md").read_text())
     out = rdir / "kb" / f"{run['run_id']}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md)
+    if audit is not None:
+        # kb reads claims from here through the note's trace_uri (`kb synth gather`).
+        write_json(rdir / "kb" / f"{run['run_id']}.claims.json", claims_body(run, audit))
     if render_only:
         return out, None
     p = subprocess.run([kb_bin, "ingest", "--tier", "inbox", "--project", project, str(out)],
@@ -1458,14 +1462,30 @@ def sink_kb(run, rdir, project, allow_unaudited, kb_bin, render_only=False, conf
 
 # ---------------------------------------------------------------- hearth sink
 
-def claims_from_audit(audit):
-    """Group audit items by claim sentence: [{text, span, sources [{url, title, verdict, reason, fetched_at}]}]."""
+def normalise_text(s):
+    """Hearth's claim key normalisation: whitespace collapsed, lower case."""
+    return " ".join(s.split()).lower()
+
+
+def claim_id(run_id, text):
+    """`<run_id>#c<sha12>`: the same id kb resolves and Hearth keys (run_id, text_sha) on."""
+    return f"{run_id}#c{hashlib.sha256(normalise_text(text).encode('utf-8')).hexdigest()[:12]}"
+
+
+def claims_from_audit(audit, run_id=None):
+    """Group audit items by normalised claim sentence:
+    [{id, verdict, text, span, sources [{url, title, verdict, reason, fetched_at}]}]."""
+    run_id = run_id or audit.get("run_id", "")
     by_claim = {}
     for it in audit["items"]:
-        c = by_claim.setdefault(it["claim_span"], {"text": it["claim_span"], "span": it["claim_span"], "sources": []})
+        key = normalise_text(it["claim_span"])
+        c = by_claim.setdefault(key, {"id": claim_id(run_id, it["claim_span"]), "verdict": "",
+                                      "text": it["claim_span"], "span": it["claim_span"], "sources": []})
         c["sources"].append({"url": it["url"], "title": it.get("title", ""), "verdict": it["verdict"],
                              "reason": it.get("reason", ""), "fetched_at": it.get("fetched_at"),
                              "http_status": it.get("http_status"), "content_sha": it.get("content_sha")})
+    for c in by_claim.values():
+        c["verdict"] = aggregate_claim([src["verdict"] for src in c["sources"]])
     return list(by_claim.values())
 
 
@@ -1474,10 +1494,15 @@ def vault_dir(project, vault_root=None):
     return root / project / "research"
 
 
+def claims_body(run, audit):
+    """The `<run_id>.claims.json` sidecar both sinks write."""
+    return {"run_id": run["run_id"], "audited_at": audit["audited_at"], "judge": audit.get("judge_cmd", ""),
+            "claims": claims_from_audit(audit, run["run_id"])}
+
+
 def write_claims_sidecar(run, audit, rdir, project, vault_root=None):
     """Write <run_id>.claims.json next to the vault note, else next to the rendered note in the run dir."""
-    body = {"run_id": run["run_id"], "audited_at": audit["audited_at"], "judge": audit.get("judge_cmd", ""),
-            "claims": claims_from_audit(audit)}
+    body = claims_body(run, audit)
     vd = vault_dir(project, vault_root)
     out_dir = vd if (vd / f"{run['run_id']}.md").is_file() else rdir / "kb"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1681,6 +1706,8 @@ def build_parser():
     kk.add_argument("--project", default="research")
     kk.add_argument("--allow-unaudited", action="store_true")
     kk.add_argument("--render-only", action="store_true", help="write the markdown, do not call kb")
+    kk.add_argument("--topic", action="append", default=[],
+                    help="kb topic tag, e.g. sim/horde (repeatable; kb refuses tags outside its taxonomy)")
     kh = ks.add_parser("hearth", help="write the claims sidecar and land the claims in a Hearth collection")
     kh.add_argument("run_id")
     kh.add_argument("--collection", required=True, help="Hearth collection id")
@@ -1772,7 +1799,8 @@ def main(argv=None, runner=None, lint=outbound_terms):
             return EXIT_OK
         if args.cmd == "sink" and args.sink == "kb":
             run, rdir = load_run(runs_dir, args.run_id)
-            out, res = sink_kb(run, rdir, args.project, args.allow_unaudited, cfg["kb_bin"], args.render_only)
+            out, res = sink_kb(run, rdir, args.project, args.allow_unaudited, cfg["kb_bin"], args.render_only,
+                               topics=args.topic)
             print(json.dumps({"file": str(out), "kb": res}))
             return EXIT_OK
         if args.cmd == "sink" and args.sink == "hearth":
