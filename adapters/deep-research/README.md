@@ -6,6 +6,7 @@ Deep research, claim-level citation audit, kb inbox. Python 3.11 stdlib only.
 dr run "question"            # Gemini Deep Research via gemini.google.com in Orca's browser (engine gemini-web)
 dr audit <run_id>            # fetch each cited URL, judge each claim: CONFIRMED|WEAKENED|REFUTED|UNREACHABLE
 dr sink kb <run_id>          # markdown + frontmatter -> `kb ingest --tier inbox`
+dr classify <run_id>         # re-pick each claim's kb topic; verdicts stay as audited
 dr sink hearth <run_id> --collection <id>   # claims sidecar + land claims with sources in a Hearth collection
 dr notebook <run_id>         # add the audited report to Gemini Notebook through Orca's browser
 dr cost                      # per-run and cumulative usage
@@ -45,7 +46,9 @@ Each citation's `claim_span` is the sentence or bullet containing the link (link
 
 ## kb sink
 
-Frontmatter is validated before the file is written: `category: research`, `source_type: gemini-deep-research`, `source: gemini-web:<conversation-id>` (legacy `gemini-interactions:<id>` runs still validate), `status: inbox`, `confidence <= 0.4`, `needs_human_review: true`, `half_life_days: 90`, `sources [{url, fetched_at, verdict}]`. An un-audited run is refused unless `--allow-unaudited` (sources then carry verdict UNAUDITED). Without `--tier` in `kb ingest --help` the sink refuses, because kb would write the promoted tier. `--render-only` writes the markdown and skips kb. `--topic <tag>` (repeatable) writes kb topic tags such as `sim/horde`; kb refuses a tag outside its taxonomy. An audited run also gets `kb/<run_id>.claims.json`, which `kb synth gather` reads through the note's `trace_uri`.
+Frontmatter is validated before the file is written: `category: research`, `source_type: gemini-deep-research`, `source: gemini-web:<conversation-id>` (legacy `gemini-interactions:<id>` runs still validate), `status: inbox`, `confidence <= 0.4`, `needs_human_review: true`, `half_life_days: 90`, `sources [{url, fetched_at, verdict}]`. An un-audited run is refused unless `--allow-unaudited` (sources then carry verdict UNAUDITED). Without `--tier` in `kb ingest --help` the sink refuses, because kb would write the promoted tier. `--render-only` writes the markdown and skips kb. `--topic <tag>` (repeatable) writes kb topic tags such as `sim/horde`; kb refuses a tag outside its taxonomy. An audited run also gets `kb/<run_id>.claims.json`, which `kb synth gather` reads through the note's `trace_uri`. After a successful ingest the sink copies that file to `$KB_VAULT/<project>/research/<run_id>.claims.json`. kb resolves the vault copy before the run dir, so claim ids keep resolving after the run dir is gone. The note's tags are `--topic` plus the union of its claims' topics.
+
+**Claim topics.** `dr audit` reads the kb taxonomy from `kb synth topics --json [--project P]` (or `--topics-file`). The same judge call that gives a (claim, page) verdict also names the claim's topic. A claim takes its judges' majority topic. A claim no judge saw (every page unreachable) goes to one batched classifier call per 25 claims (`classify_cmd`, default `judge_cmd`). The result is `claim_topics` (`{claim_id: tag or null}`) and `taxonomy_version` in `audit.json`, and `topic` on each claim in the sidecar. Each claim also carries `content_id` (`c<sha12>`), the run-independent part of its id. `dr classify <run_id> [--project P]` re-picks every topic with the classifier and rewrites only those keys and the existing sidecars. It refuses to write if the audit items changed. `--no-topics` on `dr audit` skips topics, and an older kb without `synth topics` skips them with a log line.
 
 ## Hearth sink
 
