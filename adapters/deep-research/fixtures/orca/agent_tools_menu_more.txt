@@ -1,0 +1,102 @@
+page: PAGE
+Google Gemini — https://gemini.google.com/app
+- generic
+  - main
+    - region "Side Navigation" [ref=e1]
+      - generic [ref=e2] hint="img:IMG" clickable [onclick]
+        - generic [ref=e3] hint="img:IMG" clickable [cursor:pointer, onclick]
+          - generic
+            - StaticText "Gemini"
+            - button "Open sidebar" [expanded=false, ref=e8]
+          - navigation "Navigation" [ref=e5]
+            - navigation "Main actions menu" [ref=e9]
+              - link "Agent" [ref=e11]
+                - StaticText "Agent"
+              - link "New chat" [ref=e12]
+                - StaticText "New chat"
+              - button "Search chats" [ref=e13]
+                - StaticText "Search chats"
+            - navigation "Additional actions menu" [ref=e10]
+              - link "Library" [ref=e15]
+                - StaticText "Library"
+              - link "Images" [ref=e16]
+                - StaticText "Images"
+              - link "Scheduled" [ref=e17]
+                - StaticText "Scheduled"
+              - link "Customize" [ref=e18]
+                - StaticText "Customize"
+          - button "Settings & help" [expanded=false, ref=e7]
+    - generic
+      - generic [ref=e4] clickable [onclick]
+        - generic
+          - generic
+            - button "Turn on temporary chat" [ref=e14]
+            - region "New chat" [ref=e19]
+              - generic [ref=e20] hint="img:IMG" focusable [tabindex]
+                - generic [ref=e21] hint="img:IMG" clickable [onclick]
+                  - heading "Try your new agent" [level=1, ref=e24]
+                  - button "Let's get started" [ref=e25]
+                    - StaticText "Let's get started"
+              - generic
+                - form
+                  - generic [ref=e26] clickable [onclick]
+                    - generic [ref=e27] clickable [onclick]
+                      - generic
+                        - button "Open input menu to select tools and upload types" [expanded=true, ref=e31]
+                        - menu "Open input menu to select tools and upload types" [ref=e33] clickable [onclick]
+                          - menuitem "Upload files. Documents, data, code files" [ref=e34]
+                            - generic [ref=e43] clickable [cursor:pointer, onclick]
+                              - StaticText "Upload files"
+                          - menuitem "Add from Drive. Sheets, Docs, Slides" [ref=e35]
+                            - generic [ref=e44] clickable [cursor:pointer, onclick]
+                              - StaticText "Add from Drive"
+                          - menuitem "More uploads" [expanded=false, ref=e36]
+                            - generic [ref=e45] clickable [cursor:pointer, onclick]
+                              - StaticText "More uploads"
+                          - separator
+                          - menuitemcheckbox "Search Google" [checked=false, ref=e37]
+                            - generic [ref=e46] clickable [cursor:pointer, onclick]
+                              - StaticText "Search Google"
+                          - menuitemcheckbox "Create images" [checked=false, ref=e38]
+                            - generic [ref=e47] clickable [cursor:pointer, onclick]
+                              - StaticText "Create images"
+                          - menuitemcheckbox "Create videos" [checked=false, ref=e39]
+                            - generic [ref=e48] clickable [cursor:pointer, onclick]
+                              - StaticText "Create videos"
+                          - menuitemcheckbox "Create music" [checked=false, ref=e40]
+                            - generic [ref=e49] clickable [cursor:pointer, onclick]
+                              - StaticText "Create music"
+                          - menuitemcheckbox "Canvas" [checked=false, ref=e41]
+                            - generic [ref=e50] clickable [cursor:pointer, onclick]
+                              - StaticText "Canvas"
+                          - menuitem "More tools" [expanded=true, ref=e42]
+                            - generic [ref=e51] clickable [cursor:pointer, onclick]
+                              - StaticText "More tools"
+                          - group
+                            - menu "More tools" [ref=e52] clickable [onclick]
+                              - menuitemcheckbox "Deep research" [checked=false, ref=e53]
+                                - generic [ref=e56] clickable [cursor:pointer, onclick]
+                                  - StaticText "Deep research"
+                              - menuitemcheckbox "Guided learning" [checked=false, ref=e54]
+                                - generic [ref=e57] clickable [cursor:pointer, onclick]
+                                  - StaticText "Guided learning"
+                              - menuitemcheckbox "Personal Intelligence Labs" [checked=true, ref=e55]
+                                - generic [ref=e58] clickable [cursor:pointer, onclick]
+                                  - StaticText "Personal Intelligence"
+                                  - StaticText "Labs"
+                    - generic [ref=e28] clickable [onclick]
+                      - generic
+                        - textbox "Ask Gemini" [ref=e32]: 
+
+                          - paragraph
+                            - LineBreak "\n"
+                    - button "Selected model: Deeper" [expanded=false, ref=e29]
+                      - StaticText "Deeper"
+                    - status
+                    - button "Dictate" [ref=e30]
+              - status
+              - tablist "Conversation mode"
+                - tab "Chat" [selected, ref=e22]
+                  - StaticText "Chat"
+                - tab "Task" [ref=e23]
+                  - StaticText "Task"

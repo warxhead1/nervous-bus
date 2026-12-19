@@ -1,0 +1,113 @@
+page: PAGE
+ARPG Attack Readability - Google Gemini — https://gemini.google.com/app/abc123def
+- generic
+  - main
+    - region "Side Navigation" [ref=e1]
+      - generic [ref=e2] hint="img:IMG" clickable [onclick]
+        - generic [ref=e3] hint="img:IMG" clickable [cursor:pointer, onclick]
+          - generic
+            - StaticText "Gemini"
+            - button "Open sidebar" [expanded=false, ref=e8]
+          - navigation "Navigation" [ref=e5]
+            - navigation "Main actions menu" [ref=e9]
+              - link "Agent" [ref=e11]
+                - StaticText "Agent"
+              - link "New chat" [ref=e12]
+                - StaticText "New chat"
+              - button "Search chats" [ref=e13]
+                - StaticText "Search chats"
+            - navigation "Additional actions menu" [ref=e10]
+              - link "Library" [ref=e17]
+                - StaticText "Library"
+              - link "Images" [ref=e18]
+                - StaticText "Images"
+              - link "Scheduled" [ref=e19]
+                - StaticText "Scheduled"
+              - link "Customize" [ref=e20]
+                - StaticText "Customize"
+          - button "Settings & help" [expanded=false, ref=e7]
+    - generic
+      - generic [ref=e4] clickable [onclick]
+        - generic
+          - generic
+            - generic
+              - button "Toggle studio sidebar" [ref=e14]
+              - button "Share conversation" [ref=e15]
+                - StaticText "Share"
+              - button "Open menu for conversation actions." [expanded=false, ref=e16]
+            - generic
+              - generic
+                - generic
+                  - generic [ref=e21] focusable [tabindex]
+                    - article "Conversation" [ref=e22]
+                      - heading "Conversation with Gemini" [level=1, ref=e23]
+                      - status
+                      - region "You" [ref=e24]
+                        - generic
+                          - generic [ref=e33] clickable [onclick]
+                            - paragraph
+                              - StaticText "In a short report: what techniques do top-down action RPGs (Diablo IV, Path of Exile 2, Last Epoch) use to keep enemy attack telegraphs readable when many enemies are on screen?"
+                          - button "Copy prompt" [ref=e34] hint="data-testid:user-turn-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Edit prompt" [ref=e35] hint="data-testid:user-turn-edit-button; in:Conversation with Gemini In a short report: w"
+                      - region "Gemini" [ref=e25]
+                        - paragraph
+                          - StaticText "Here's the plan I've put together. Let me know if you need any changes before I start researching.\n"
+                        - region "ARPG Enemy Telegraph Readability" [ref=e48]
+                          - heading "ARPG Enemy Telegraph Readability" [level=3, ref=e52]
+                          - StaticText "Research Websites"
+                          - StaticText "(1) Examine established game design and visual clarity principles for top-down action RPGs (ARPGs) under high screen density, specifically color and value hierarchy, silhouette separation, shape language (e.g., geometric ground markers vs. organic effects), figure-ground contrast, and animation anticipation cues.\n(2) Gather developer talks, official blogs, GDC presentations, and patch notes detailing the specific telegraph readability techniques used in:\n(a) Diablo IV (e.g., red/orange ground telegraph palettes, dark/muted environments, silhouette highlights, boss vs. elite attack layering, audio cues)\n(b) Path of Exile 2 (e.g., visual clarity redesigns relative to Path of Exile 1, ground decal contrast, slowed combat pacing, animation-driven windups, color-coding of lethal vs. minor mechanics)\n(c) Last Epoch (e.g., stylized color coding for enemy vs. player effects, sharp geometric telegraph boundaries, timing/fill animations on AoE markers, VFX density controls)\n(3) Investigate technical rendering, UI, and audio techniques used to prevent clutter from obscuring telegraphs when dozens of enemies and player abilities overlap, including VFX render-priority/layering rules, decal blending modes, bloom/lighting suppression, hitstop and animation timing, dynamic particle budgeting or culling, and spatial/prioritized audio stingers.\n(4) Identify player-facing accessibility and customization settings across all three titles that support readability (such as reducing player/ally skill opacity, enemy highlight outlines, colorblind presets, screen shake toggles, and camera/lighting options).\n(5) Compare the strengths, trade-offs, and known failure modes of each game's approach in high-density endgame scenarios, noting persistent community criticisms regarding visual clutter and notable developer patches aimed at fixing unreadable ground effects."
+                          - button "More research plan details" [expanded=false, ref=e54]
+                            - StaticText "More"
+                          - StaticText "Analyze Results"
+                          - StaticText "Create Report"
+                          - image "estimated time"
+                            - StaticText "schedule"
+                          - StaticText "Ready in a few mins"
+                          - button "Edit plan" [disabled, ref=e53]
+                            - StaticText "Edit plan"
+                          - button "Start research" [disabled, ref=e55]
+                            - StaticText "Start research"
+                        - toolbar "Response actions"
+                          - button "Good response" [ref=e36] hint="data-testid:response-thumbs-up-button; in:Conversation with Gemini In a short report: w"
+                          - button "Bad response" [ref=e37] hint="data-testid:response-thumbs-down-button; in:Conversation with Gemini In a short report: w"
+                          - button "Copy response" [ref=e38] hint="data-testid:response-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Show more options" [expanded=false, ref=e39] hint="data-testid:response-more-button; in:Conversation with Gemini In a short report: w"
+                      - region "You (turn 2)" [ref=e26]
+                        - generic
+                          - paragraph
+                            - StaticText "Start research"
+                          - button "Copy prompt" [ref=e40] hint="data-testid:user-turn-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Edit prompt" [ref=e41] hint="data-testid:user-turn-edit-button; in:Conversation with Gemini In a short report: w"
+                      - region "Gemini (turn 2)" [ref=e27]
+                        - paragraph
+                          - StaticText "I've completed your research. Feel free to ask me follow-up questions or request changes."
+                        - button "Open ARPG Enemy Telegraph Readability in Canvas" [ref=e49]
+                          - StaticText "ARPG Enemy Telegraph Readability"
+                          - StaticText "Open"
+                        - toolbar "Response actions"
+                          - button "Good response" [ref=e42] hint="data-testid:response-thumbs-up-button; in:Conversation with Gemini In a short report: w"
+                          - button "Bad response" [ref=e43] hint="data-testid:response-thumbs-down-button; in:Conversation with Gemini In a short report: w"
+                          - button "Redo" [ref=e44]
+                          - button "Copy response" [ref=e45] hint="data-testid:response-copy-button; in:Conversation with Gemini In a short report: w"
+                          - button "Show more options" [expanded=false, ref=e46] hint="data-testid:response-more-button; in:Conversation with Gemini In a short report: w"
+                - generic
+                  - generic
+                    - form
+                      - generic [ref=e28] clickable [onclick]
+                        - generic [ref=e29] clickable [onclick]
+                          - generic
+                            - textbox "What do you want to research?" [ref=e50]: 
+
+                              - paragraph
+                                - LineBreak "\n"
+                        - generic [ref=e30] clickable [onclick]
+                          - button "Open input menu to select tools and upload types" [expanded=false, ref=e51]
+                          - button "Deselect Deep research" [ref=e47]
+                            - StaticText "Deep research"
+                        - button "Selected model: Auto" [expanded=false, ref=e31]
+                          - StaticText "Auto"
+                        - status
+                        - button "Dictate" [ref=e32]
+                  - status
+                  - paragraph
+                    - StaticText "Gemini is AI and can make mistakes."
