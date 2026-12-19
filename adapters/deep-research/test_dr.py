@@ -2051,3 +2051,10 @@ def test_sink_claims_only_writes_the_vault_copy(tmp_path):
     rdir2.mkdir()
     with pytest.raises(dr.DrError, match="un-audited"):
         dr.sink_claims(run, rdir2, "arpg")
+
+def test_normalise_text_splits_on_rust_white_space_only():
+    # [input, Rust `split_whitespace().join(" ").to_lowercase()`] pairs, produced by the Rust side.
+    cases = json.loads((HERE / "fixtures" / "claim_norm_cases.json").read_text())
+    assert ["a\x1cb", "a\x1cb"] in cases
+    bad = [(c, dr.normalise_text(c), want) for c, want in cases if dr.normalise_text(c) != want]
+    assert bad == []

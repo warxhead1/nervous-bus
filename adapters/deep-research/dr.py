@@ -1623,9 +1623,14 @@ def sink_claims(run, rdir, project, vault_root=None):
 
 # ---------------------------------------------------------------- hearth sink
 
+# Unicode White_Space, the set Rust's `split_whitespace` uses. Python's `str.split()` also
+# splits on U+001C..U+001F, which would give kb and Hearth a different claim id.
+_RUST_WHITE_SPACE = re.compile("[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
+
+
 def normalise_text(s):
     """Hearth's claim key normalisation: whitespace collapsed, lower case."""
-    return " ".join(s.split()).lower()
+    return " ".join(w for w in _RUST_WHITE_SPACE.split(s) if w).lower()
 
 
 def content_id(text):
