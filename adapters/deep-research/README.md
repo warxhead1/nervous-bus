@@ -25,7 +25,7 @@ Each run lives in `--runs-dir` (default `$XDG_STATE_HOME/deep-research/runs/<run
 
 ## Failed starts
 
-A start that fails before the send click writes `<runs>/failed-<timestamp>/` (last snapshot, URL, screenshot, step name, time) and prints its path as `failure_bundle` in a JSON line on stderr. The setup is retried once in a fresh tab; a failure after the send click is never retried. The snapshot has the question redacted and no screenshot is taken once the question is typed.
+A start that fails before the send click writes `<runs>/failed-<timestamp>/` (last snapshot, URL, screenshot, step name, time) and prints its path as `failure_bundle` in a JSON line on stderr. The setup is retried once in a fresh tab; a failure after the send click is never retried. The snapshot has the question redacted and no screenshot is taken once the question is typed. `failure.json` also holds `layout`, the known Gemini layout the snapshot matched (`agent-2026-12`, `classic-2026-11`, `signed-out`, `blank` or `unknown`), and `landmarks`, the page's named controls. An `unknown` layout means Gemini changed its UI again: compare `landmarks` with the `UI` table in `dr.py`.
 
 ## Images
 
