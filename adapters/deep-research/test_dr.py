@@ -60,6 +60,12 @@ class FakeOrca:
         ("ready", r"^Send message"): "plan",
         ("plan", r"^Start research"): "running",
         ("done_collapsed", r"^$"): "done",  # the unnamed report card
+        # 2026-12-19 agent layout
+        ("agent_home", r"^Selected model"): "agent_model_menu",
+        ("agent_model_menu", r"^Auto\b"): "agent_home_auto",
+        ("agent_home_auto", r"^Open input menu"): "agent_tools_menu",
+        ("agent_tools_menu", r"^More tools"): "agent_tools_menu_more",
+        ("agent_tools_menu_more", r"^Deep research"): "agent_composer_dr",
     }
     # Real signed-in captures (scrubbed); "failed" is the only synthetic one (no real failure was observed).
     SNAP = {"tools_menu_collapsed": "tools_menu_collapsed", "tools_menu_more": "tools_menu_more",
@@ -67,7 +73,9 @@ class FakeOrca:
             "composer": "composer", "tools_menu": "tools_menu",
             "composer_dr": "composer_dr", "ready": "ready_to_send",
             "plan": "plan", "done": "done", "failed": "synthetic_failed",
-            "running": "running", "done_collapsed": "done_collapsed"}
+            "running": "running", "done_collapsed": "done_collapsed",
+            **{k: k for k in ("agent_home", "agent_model_menu", "agent_home_auto", "agent_tools_menu",
+                              "agent_tools_menu_more", "agent_composer_dr")}}
 
     def __init__(self, end="done", running_polls=2, first="composer", first_snap=None, report=None):
         self.report = report or SMALL_REPORT
@@ -1906,3 +1914,70 @@ def test_image_info_reads_each_format_and_rejects_others():
     assert dr.final_image_path(Path("a.png"), "jpeg") == Path("a.jpg")
     assert dr.final_image_path(Path("a.jpeg"), "jpeg") == Path("a.jpeg")
     assert dr.final_image_path(Path("a.png"), "png") == Path("a.png")
+
+
+# ------------------------------------------------------------ 2026-12-19 agent layout
+
+def test_layout_detection_names_each_known_layout():
+    assert dr.detect_layout(snap("agent_home_failed")) == "agent-2026-12"
+    assert dr.detect_layout(snap("agent_composer_dr")) == "agent-2026-12"
+    assert dr.detect_layout(snap("composer")) == "classic-2026-11"
+    assert dr.detect_layout(snap("composer_sticky")) == "classic-2026-11"
+    assert dr.detect_layout(snap("signed_out_tools_menu")) == "signed-out"
+    assert dr.detect_layout("page: PAGE\n") == "blank"
+    assert dr.detect_layout('- generic\n  - button "Something new" [ref=e1]\n') == "unknown"
+
+
+def test_landmarks_list_named_controls():
+    marks = dr.landmarks(snap("agent_home_failed"))
+    assert "textbox: Ask Gemini" in marks and "tab: Task" in marks
+    assert "button: Open input menu to select tools and upload types" in marks
+
+
+def test_saved_failure_snapshot_now_has_a_prompt_box():
+    """The 2026-12-19 failure bundles held this page: the box was there under a new name."""
+    s = snap("agent_home_failed")
+    assert dr.find_ref(s, "prompt") == "@e32"
+    assert dr.find_ref(s, "tools") == "@e31"
+    assert dr.find_ref(s, "mode_picker") == "@e29"
+    assert not dr.find_ref(s, "signed_out")
+
+
+def test_agent_layout_maps_ui_keys():
+    assert dr.find_ref(snap("agent_tools_menu"), "more_tools") == "@e42"
+    assert not dr.find_ref(snap("agent_tools_menu"), "deep_research")
+    assert dr.find_ref(snap("agent_tools_menu_more"), "deep_research") == "@e53"
+    assert dr.find_ref(snap("agent_tools_menu"), "create_image") == "@e38"
+    comp = snap("agent_composer_dr")
+    assert dr.find_ref(comp, "deep_research_on") == "@e59"
+    assert dr.find_ref(comp, "prompt") == "@e32"
+    assert dr.prompt_text(comp) == ""
+    assert dr.find_ref(snap("agent_model_menu"), "mode_auto") == "@e61"
+
+
+def test_agent_layout_run_selects_auto_then_deep_research(tmp_path):
+    fake = FakeOrca(first="agent_home")
+    run, fake, _ = run_it(tmp_path, runner=fake)
+    clicks = [c[2] for c in fake.calls if c[0] == "click"]
+    assert clicks[:5] == ["@e29", "@e61", "@e31", "@e42", "@e53"]  # picker, Auto, tools, More tools, Deep research
+    assert fake.filled == "What is AAIF?"
+    assert run["status"] == "completed"
+
+
+def test_agent_layout_with_auto_leaves_the_picker_alone(tmp_path):
+    _, fake, _ = run_it(tmp_path, runner=FakeOrca(first="agent_home_auto"))
+    clicks = [c[2] for c in fake.calls if c[0] == "click"]
+    assert "@e29" not in clicks and clicks[:3] == ["@e31", "@e42", "@e53"]
+
+
+def test_prompt_box_timeout_records_the_layout(tmp_path):
+    class Unknown(FakeOrca):
+        def _snapshot(self):
+            return '- generic\n  - heading "Meet the all-new Gemini" [level=1, ref=e1]\n  - button "Begin" [ref=e2]\n'
+    clk = Clock()
+    eng = dr.GeminiWebEngine(CFG, runner=Unknown(), sleep=clk.sleep, clock=clk.now, runs_dir=tmp_path)
+    with pytest.raises(dr.DrError, match=r"prompt box \(page layout: unknown\)"):
+        eng.start("q")
+    info = json.loads(next(tmp_path.glob("failed-*/failure.json")).read_text())
+    assert info["layout"] == "unknown"
+    assert info["landmarks"] == ["heading: Meet the all-new Gemini", "button: Begin"]

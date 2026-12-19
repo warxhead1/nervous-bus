@@ -120,13 +120,17 @@ GEMINI_URL = "https://gemini.google.com/app"
 UI = {
     # signed-out pages show a "Sign in" button; signed-in pages do not.
     "signed_out": ("button", r"^Sign in( to |$)"),
-    "prompt": ("textbox", r"^Enter a prompt"),
+    # 2026-12-19 agent layout: "Ask Gemini", renamed "What do you want to research?" once Deep research is on.
+    "prompt": [("textbox", r"^Enter a prompt"), ("textbox", r"^Ask Gemini\b"),
+               ("textbox", r"^What do you want to research")],
     # Since 2026-11-29 the composer has a model picker. Deep research never produces a plan on the
     # sticky "Neon" model (stuck on "Generating research plan"), so the engine selects Auto first.
-    "mode_picker": ("button", r"^Open mode picker, currently "),
+    # The 2026-12-19 agent layout labels the picker "Selected model: <name>".
+    "mode_picker": [("button", r"^Open mode picker, currently "), ("button", r"^Selected model: ")],
+    "mode_is_auto": r"^(Open mode picker, currently|Selected model:) Auto\b",
     "mode_auto": ("menuitemradio", r"^Auto\b"),
     # opens a menu whose items include the Deep research checkbox.
-    "tools": ("button", r"^(Upload & tools|Tools)\b"),
+    "tools": [("button", r"^(Upload & tools|Tools)\b"), ("button", r"^Open input menu to select tools\b")],
     "deep_research": ("menuitemcheckbox", r"^Deep research"),
     # Observed 2026-11-29: some sessions list Deep research only under this submenu of the tools menu.
     "more_tools": ("menuitem", r"^More tools"),
@@ -144,7 +148,7 @@ UI = {
     "export_docs": ("menuitem", r"^Export to Docs"),
     # ---- `dr image` (observed 2026-12-13). The model picker lists no image model; images come from
     # the "Create image" tool, which runs Nano Banana 3 whatever the picker shows.
-    "create_image": ("menuitemcheckbox", r"^Create image$"),
+    "create_image": ("menuitemcheckbox", r"^Create images?$"),
     # the composer chip while the image tool is on.
     "image_on": ("button", r"^Deselect Images?$"),
     # appears only once the prompt box holds text; its label gains ", 16:9" once a ratio is picked.
@@ -272,6 +276,54 @@ def report_card_ref(snapshot):
     return None
 
 
+# Known Gemini home layouts, each a list of (role, name regex) markers. The layout with the most
+# markers on the page wins. A failure bundle records it, so the next UI change shows in one read.
+LAYOUTS = [
+    # 2026-12-19: "Try your new agent" splash, "Ask Gemini" box, "Selected model" picker, Chat/Task tabs.
+    ("agent-2026-12", [("heading", r"^Try your new agent"), ("textbox", r"^Ask Gemini\b"),
+                       ("textbox", r"^What do you want to research"), ("button", r"^Selected model: "),
+                       ("button", r"^Open input menu to select tools"), ("tablist", r"^Conversation mode$")]),
+    # 2026-11-26 to 2026-12-19: "Enter a prompt for Gemini" box, "Upload & tools" button, mode picker.
+    ("classic-2026-11", [("textbox", r"^Enter a prompt"), ("button", r"^(Upload & tools|Tools)$"),
+                         ("button", r"^Open mode picker, currently "), ("heading", r"^Where should we start")]),
+]
+LANDMARK_ROLES = ("textbox", "button", "tab", "tablist", "heading", "menuitem", "menuitemcheckbox",
+                  "menuitemradio", "link")
+
+
+def _nodes(snapshot):
+    """(role, name) of every snapshot line, with or without a ref."""
+    for line in (snapshot or "").splitlines():
+        m = SNAP_LINE.match(line)
+        if m:
+            yield m.group("role"), (m.group("name") or "").replace('\\"', '"')
+
+
+def detect_layout(snapshot):
+    """Name of the known layout this snapshot matches best: 'signed-out' whenever a sign-in button
+    shows, 'blank' when it has no nodes, 'unknown' when no marker of any known layout is present."""
+    nodes = list(_nodes(snapshot))
+    if not any(name for _, name in nodes):
+        return "blank"
+    if any(r == "button" and re.search(UI["signed_out"][1], nm) for r, nm in nodes):
+        return "signed-out"
+    best, hits = "unknown", 0
+    for name, markers in LAYOUTS:
+        n = sum(any(r == role and re.search(pat, nm) for r, nm in nodes) for role, pat in markers)
+        if n > hits:
+            best, hits = name, n
+    return best
+
+
+def landmarks(snapshot, limit=40):
+    """Named controls on the page ('role: name'), so an unknown layout can be read without the snapshot."""
+    out = []
+    for role, name in _nodes(snapshot):
+        if role in LANDMARK_ROLES and name and role + ": " + name not in out:
+            out.append(role + ": " + name[:80])
+    return out[:limit]
+
+
 def _spec(key, table=None):
     spec = (table or UI)[key]
     return [spec] if isinstance(spec, tuple) else spec
@@ -291,7 +343,7 @@ def prompt_text(snapshot):
     """Text currently in the prompt box ('' when empty or absent)."""
     for line in snapshot.splitlines():
         m = SNAP_LINE.match(line)
-        if m and m.group("role") == "textbox" and re.search(UI["prompt"][1], m.group("name") or ""):
+        if m and any(m.group("role") == role and re.search(pat, m.group("name") or "") for role, pat in _spec("prompt")):
             return (m.group("rest") or "").split("]:", 1)[-1].strip() if "]:" in (m.group("rest") or "") else ""
     return ""
 
@@ -502,7 +554,10 @@ class GeminiWebEngine(Engine):
             if find_ref(s, "signed_out") and not find_ref(s, "prompt"):
                 raise DrError(SIGNED_OUT, EXIT_LOGIN)
             return s if find_ref(s, key) else None
-        return wait_for(probe, self.step_timeout, self.sleep, self.clock, what=what)
+        try:
+            return wait_for(probe, self.step_timeout, self.sleep, self.clock, what=what)
+        except DrError as e:
+            raise DrError(f"{e} (page layout: {detect_layout(self.browser.last_snapshot)})", e.code) from None
 
     def _click_until(self, snap, key, done, attempts=3, landed=None, prepare=None, already=None, table=None):
         """Click UI[key] until done(snapshot) holds. Orca's pointer click is sometimes ignored by a
@@ -612,6 +667,8 @@ class GeminiWebEngine(Engine):
             text = "\n".join(re.sub(r"(\]:).*$", r"\1 [prompt text redacted]", l)
                              if re.match(r'\s*- textbox "', l) else l for l in text.splitlines())
             (d / "snapshot.txt").write_text(text)
+            info["layout"] = detect_layout(text)
+            info["landmarks"] = landmarks(text)
             try:
                 info["url"] = b.url()
             except Exception as e:
@@ -663,15 +720,15 @@ class GeminiWebEngine(Engine):
     def _select_auto_model(self, snap):
         """Switch the composer's model picker to Auto when it shows another model. Returns a fresh snapshot."""
         picker = next(((n, r) for role, n, r in parse_snapshot(snap)
-                       if role == "button" and re.search(UI["mode_picker"][1], n)), None)
-        if not picker or re.search(r"currently Auto\b", picker[0]):
+                       if any(role == ro and re.search(pat, n) for ro, pat in _spec("mode_picker"))), None)
+        if not picker or re.search(UI["mode_is_auto"], picker[0]):
             return snap
         self._step = "model select"
         menu = self._click_until(snap, "mode_picker", lambda s: find_ref(s, "mode_auto"))
         if not menu:
             raise DrError("timed out waiting for the model menu entry", EXIT_API)
         done = self._click_until(menu, "mode_auto", lambda s: any(
-            role == "button" and re.search(r"currently Auto\b", n) for role, n, _ in parse_snapshot(s)))
+            role == "button" and re.search(UI["mode_is_auto"], n) for role, n, _ in parse_snapshot(s)))
         if not done:
             raise DrError("timed out waiting for the Auto model to be selected", EXIT_API)
         return done
