@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import urllib.parse
 import importlib.util
 from pathlib import Path
 
@@ -931,7 +932,8 @@ def test_frontmatter_contract(tmp_path):
     assert fm["project"] == "myproj" and fm["category"] == "research"
     assert fm["source_type"] == "gemini-deep-research"
     assert fm["source"] == "gemini-web:abc123def"
-    assert fm["trace_uri"] == run["raw_path"] and Path(fm["trace_uri"]).exists()
+    assert fm["trace_uri"] == Path(run["raw_path"]).resolve().as_uri()
+    assert Path(urllib.parse.urlparse(fm["trace_uri"]).path).exists()
     assert fm["run_id"] == run["run_id"] and fm["producer_model"] == "gemini-web-deep-research"
     assert fm["confidence"] <= 0.4 and fm["status"] == "inbox"
     assert fm["needs_human_review"] is True and fm["half_life_days"] == 90
@@ -949,14 +951,14 @@ def test_render_only_never_calls_kb(tmp_path):
 
 def good_fm():
     return {"title": "t", "project": "research", "category": "research", "source_type": "gemini-deep-research",
-            "source": "gemini-web:x", "trace_uri": "/p", "run_id": "r", "producer_model": "m",
+            "source": "gemini-web:x", "trace_uri": "file:///p", "run_id": "r", "producer_model": "m",
             "confidence": 0.3, "status": "inbox", "needs_human_review": True, "sources": [], "half_life_days": 90}
 
 
 @pytest.mark.parametrize("field,bad", [
     ("category", "reference"), ("source_type", "manual"), ("source", "x"), ("status", "promoted"),
     ("needs_human_review", False), ("confidence", 0.41), ("confidence", True), ("confidence", "0.3"),
-    ("half_life_days", 30), ("trace_uri", ""), ("producer_model", ""), ("sources", [{"url": "u"}]),
+    ("half_life_days", 30), ("trace_uri", ""), ("trace_uri", "/abs/path/without/scheme"), ("producer_model", ""), ("sources", [{"url": "u"}]),
 ])
 def test_frontmatter_invariants_fail_on_violation(field, bad):
     dr.validate_frontmatter(good_fm())

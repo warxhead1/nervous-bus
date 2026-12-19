@@ -1373,6 +1373,8 @@ def validate_frontmatter(fm):
     for k in ("title", "project", "trace_uri", "run_id", "producer_model"):
         if not fm[k]:
             errs.append(f"{k} must be non-empty")
+    if fm["trace_uri"] and "://" not in str(fm["trace_uri"]):
+        errs.append("trace_uri must be an absolute URI")
     if not isinstance(fm["sources"], list) or any(
             not isinstance(s, dict) or not {"url", "fetched_at", "verdict"} <= set(s) for s in fm["sources"]):
         errs.append("sources must be [{url, fetched_at, verdict}]")
@@ -1408,7 +1410,7 @@ def build_frontmatter(run, audit, project, confidence=0.3):
     return {
         "title": title_of(run), "project": project, "category": "research",
         "source_type": "gemini-deep-research", "source": f"{source_prefix(run)}:{run['interaction_id']}",
-        "trace_uri": run["raw_path"], "run_id": run["run_id"], "producer_model": run["agent"],
+        "trace_uri": Path(run["raw_path"]).resolve().as_uri(), "run_id": run["run_id"], "producer_model": run["agent"],
         "confidence": min(confidence, MAX_CONFIDENCE), "status": "inbox", "needs_human_review": True,
         "sources": sources,
         "audit": audit["summary"]["claims"] if audit else "unaudited",
