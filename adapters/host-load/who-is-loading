@@ -70,12 +70,18 @@ def main(argv=None):
         print(hl_render.render_agent_history(rows))
         return 0
     hist = hl_store.History(args.db) if args.record else None
-    s = hl_store.sample(interval=args.interval, prev=hist.load_snapshot() if hist else None)
+    # Without --record the timer's last snapshot is still the AVG baseline, read-only so the timer keeps it.
+    prev = hist.load_snapshot() if hist else hl_store.load_snapshot_ro(args.db)
+    s = hl_store.sample(interval=args.interval, prev=prev)
     if hist:
         hist.record(s, args.retention_days)
+    since = s["ts"] - 3600
+    s["cores_1h"] = hist.cores_avg(since) if hist else hl_store.cores_avg_ro(since, args.db)
     if args.emit or args.emit_dry_run:
         import hl_emit
-        hl_emit.Emitter(dry_run=args.emit_dry_run).process(s["findings"], s["ts"])
+        em = hl_emit.Emitter(dry_run=args.emit_dry_run)
+        em.process(s["findings"], s["ts"])
+        em.publish_projects(s, s["cores_1h"])
     if args.agents:
         print(json.dumps(s["agents"], indent=1, default=str) if args.json else hl_render.render_agents(s["agents"], 30))
         return 0

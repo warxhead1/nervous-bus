@@ -19,6 +19,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CHANNEL = "bus.host.load.finding.v1"
+PROJECTS_CHANNEL = "bus.host.load.projects.v1"
+SOURCE = "/nervous-bus"           # Hearth keys persisted events by source; the timer's cwd would give "/"
+MAX_ROWS = 30
+ROW_FLOOR_BYTES = 64 * 1024 * 1024
+ROW_FLOOR_CORES = 0.05
 NERVOUS_BIN = os.environ.get("NERVOUS_BIN") or str(Path(__file__).resolve().parents[2] / "sdk/shell/nervous")
 STATE = Path(os.environ.get("NERVOUS_HOST_LOAD_EMIT_STATE",
                             str(Path.home() / ".cache/nervous-bus/host-load/emit-state.json")))
@@ -60,8 +65,57 @@ def _iso(ts):
 
 
 def default_publish(channel, payload):
-    subprocess.run([NERVOUS_BIN, "publish", channel, json.dumps(payload, default=str)],
-                   check=True, capture_output=True, text=True, timeout=10)
+    subprocess.run([NERVOUS_BIN, "publish", channel, json.dumps(payload, default=str, separators=(",", ":"))],
+                   check=True, capture_output=True, text=True, timeout=10,
+                   env={**os.environ, "NERVOUS_SOURCE": os.environ.get("NERVOUS_SOURCE", SOURCE)})
+
+
+def _num(v, nd=3):
+    return round(float(v), nd) if v is not None else None
+
+
+def projects_payload(s, host, cores_1h=None):
+    """The bus.host.load.projects.v1 data for one sample: every project's memory (cgroup charges), CPU now and
+    1 h mean, paging and VRAM, the gaming state, and the current warn/crit findings. Rows below every floor
+    fold into `~other`, so the rows still sum to the cgroup totals."""
+    cores_1h = cores_1h or {}
+    rows, other = [], {"name": "~other", "group": "system", "mem": 0, "cache": 0, "swap": 0, "cores": 0.0,
+                       "cores_1h": 0.0, "majflt_s": 0.0, "gpu_mb": 0, "nproc": 0, "containers": []}
+    ranked = sorted(s["projects"].items(), key=lambda kv: -((kv[1].get("mem") or 0) + (kv[1].get("cg_swap") or 0)))
+    for name, r in ranked:
+        cores = r["cores_int"] if r.get("cores_int") is not None else r["cores"]
+        paging = r["majflt_int"] if r.get("majflt_int") is not None else r.get("majflt_s", 0.0)
+        row = {"name": name, "group": r.get("group") or "project", "mem": int(r.get("mem") or 0),
+               "cache": int(r.get("cache") or 0), "swap": int(r.get("cg_swap") or 0), "cores": _num(cores),
+               "cores_1h": _num(cores_1h.get(name)), "majflt_s": _num(paging, 1), "gpu_mb": int(r.get("gpu_mb") or 0),
+               "nproc": int(r.get("nproc") or 0), "containers": list(r.get("containers") or [])[:4]}
+        big = row["mem"] + row["swap"] >= ROW_FLOOR_BYTES or (row["cores"] or 0) >= ROW_FLOOR_CORES or row["gpu_mb"]
+        if len(rows) < MAX_ROWS and (big or name == "unattributed"):
+            rows.append(row)
+            continue
+        for k in ("mem", "cache", "swap", "gpu_mb", "nproc"):
+            other[k] += row[k]
+        for k in ("cores", "cores_1h", "majflt_s"):
+            other[k] = round(other[k] + (row[k] or 0), 3)
+    if other["nproc"] or other["mem"] or other["swap"]:
+        rows.append(other)
+    mi, gpu = s.get("memory") or {}, s.get("gpu") or {}
+    psi, mode = s.get("psi") or {}, ((s.get("priority") or {}).get("mode") or {})
+    return {
+        "host": host, "ts": _iso(s["ts"]), "interval_s": (s.get("interval") or {}).get("interval_s"),
+        "gaming": {"mode": mode.get("mode", "unknown"), "detail": str(mode.get("detail", ""))[:160]},
+        "psi": {"cpu_some10": psi.get("cpu_some_avg10"), "mem_some10": psi.get("memory_some_avg10"),
+                "mem_full10": psi.get("memory_full_avg10"), "io_some10": psi.get("io_some_avg10")},
+        "memory": {"basis": "cgroup", "mem_total": mi.get("mem_total"), "mem_available": mi.get("mem_available"),
+                   "swap_used": mi.get("swap_used"), "zram": mi.get("zram_bytes"), "cgroup_mem": mi.get("total_mem"),
+                   "cgroup_swap": mi.get("total_swap"), "unattributed_mem": mi.get("unattributed_mem"),
+                   "residual_mem": mi.get("residual_mem")} if mi else {"basis": "unavailable"},
+        "gpu": {k: gpu.get(k) for k in ("state", "total_mb", "used_mb", "unattributed_mb", "reason") if k in gpu},
+        "projects": rows,
+        "findings": [{"kind": f["kind"], "severity": f["severity"], "project": f["project"],
+                      "summary": f["summary"][:200]} for f in s.get("findings", [])
+                     if f["severity"] in LEVEL][:8],
+    }
 
 
 class Emitter:
@@ -151,6 +205,10 @@ class Emitter:
                     del self.items[key]
         self.save()
         return emitted
+
+    def publish_projects(self, s, cores_1h=None):
+        """One bus.host.load.projects.v1 per sample: the dashboard's whole table, not a transition."""
+        return self._publish(PROJECTS_CHANNEL, projects_payload(s, self.host, cores_1h))
 
     def save(self):
         if self.dry_run:

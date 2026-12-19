@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/bus.host.load.projects.v1.json",
+  "title": "bus.host.load.projects v1",
+  "description": "Per-project host load table from the host-load adapter (who-is-loading --record --emit), one event per timer run (about once a minute). Memory is cgroup v2 charges split across projects, so shared memory such as Postgres shared buffers counts once: mem is memory.current minus inactive_file (the figure docker stats shows), cache is inactive_file, swap is memory.swap.current. The rows plus `~other` and `unattributed` sum to the top-level cgroups' memory.current. Containers are attributed to the repo that owns them (container name, then compose directory, then compose label). Local model servers are their own group. CPU is the mean since the previous run and over the last hour. gpu_mb is VRAM per process from nvidia-smi, graphics and compute. Read-only telemetry: game-priority-watch owns policy, and gaming carries its last mode.",
+  "type": "object",
+  "required": ["specversion", "id", "source", "type", "datacontenttype", "time", "data"],
+  "properties": {
+    "specversion": {"type": "string", "const": "1.0"},
+    "id": {"type": "string"},
+    "source": {"type": "string"},
+    "type": {"type": "string", "const": "bus.host.load.projects.v1"},
+    "datacontenttype": {"type": "string", "const": "application/json"},
+    "time": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["host", "ts", "gaming", "memory", "gpu", "projects", "findings"],
+      "properties": {
+        "host": {"type": "string", "minLength": 1},
+        "ts": {"type": "string", "format": "date-time"},
+        "interval_s": {"type": ["number", "null"], "description": "Seconds since the previous run; the span CPU `cores` is averaged over. Null on the first run."},
+        "gaming": {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": {"type": "string", "description": "game-priority-watch's last logged mode, `unknown` when its journal is unreadable."},
+            "detail": {"type": "string", "maxLength": 160}
+          }
+        },
+        "psi": {
+          "type": "object",
+          "properties": {
+            "cpu_some10": {"type": ["number", "null"]},
+            "mem_some10": {"type": ["number", "null"]},
+            "mem_full10": {"type": ["number", "null"]},
+            "io_some10": {"type": ["number", "null"]}
+          }
+        },
+        "memory": {
+          "type": "object",
+          "required": ["basis"],
+          "properties": {
+            "basis": {"type": "string", "enum": ["cgroup", "unavailable"]},
+            "mem_total": {"type": ["integer", "null"], "minimum": 0},
+            "mem_available": {"type": ["integer", "null"], "minimum": 0},
+            "swap_used": {"type": ["integer", "null"], "minimum": 0},
+            "zram": {"type": ["integer", "null"], "minimum": 0, "description": "RAM held by zram swap devices; no cgroup is charged for it."},
+            "cgroup_mem": {"type": ["integer", "null"], "minimum": 0, "description": "Sum of the top-level cgroups' memory.current."},
+            "cgroup_swap": {"type": ["integer", "null"], "minimum": 0},
+            "unattributed_mem": {"type": ["integer", "null"], "minimum": 0},
+            "residual_mem": {"type": ["integer", "null"], "description": "cgroup_mem minus every row; non-zero only from non-atomic reads."}
+          }
+        },
+        "gpu": {
+          "type": "object",
+          "properties": {
+            "state": {"type": "string", "enum": ["ok", "unavailable"]},
+            "total_mb": {"type": ["integer", "null"], "minimum": 0},
+            "used_mb": {"type": ["integer", "null"], "minimum": 0},
+            "unattributed_mb": {"type": ["integer", "null"], "minimum": 0},
+            "reason": {"type": "string"}
+          }
+        },
+        "projects": {
+          "type": "array",
+          "maxItems": 31,
+          "items": {
+            "type": "object",
+            "required": ["name", "group", "mem", "swap", "cores", "gpu_mb"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "description": "Repo name, `model:<unit>`, `unit:<name>`, `container:<name>`, kernel, user-session, unknown, unattributed or ~other."},
+              "group": {"type": "string", "enum": ["project", "model", "game", "service", "system"]},
+              "mem": {"type": "integer", "minimum": 0},
+              "cache": {"type": "integer", "minimum": 0},
+              "swap": {"type": "integer", "minimum": 0},
+              "cores": {"type": ["number", "null"], "minimum": 0},
+              "cores_1h": {"type": ["number", "null"], "minimum": 0},
+              "majflt_s": {"type": ["number", "null"], "minimum": 0, "description": "Major page faults per second: paging this project pays for."},
+              "gpu_mb": {"type": "integer", "minimum": 0},
+              "nproc": {"type": "integer", "minimum": 0},
+              "containers": {"type": "array", "maxItems": 4, "items": {"type": "string"}}
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["kind", "severity", "project", "summary"],
+            "properties": {
+              "kind": {"type": "string"},
+              "severity": {"type": "string", "enum": ["warn", "crit"]},
+              "project": {"type": "string"},
+              "summary": {"type": "string", "maxLength": 200}
+            }
+          }
+        }
+      }
+    }
+  }
+}
