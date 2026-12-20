@@ -190,6 +190,12 @@ class GoEndToEndTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual([w["test"] for w in chk["warnings"]], [".::TestAbsNegative"])
         self.assertEqual(chk["warnings"][0]["dominated_by"], [".::TestAbsBoth"])
+        # An uncommitted test file counts as added too.
+        (self.d / "more_test.go").write_text("package m\n\nimport \"testing\"\n\nfunc TestAbsZero(t *testing.T) {\n\tif Abs(0) != 0 {\n\t\tt.Fatal()\n\t}\n}\n")
+        rc, chk = self.cli("check", "--base", "HEAD", "--work", str(work / "w2"))
+        self.assertEqual(rc, 0, chk)
+        self.assertEqual(chk["new_tests"], 1)
+        self.assertEqual([(w["test"], w["def"]) for w in chk["warnings"]], [(".::TestAbsZero", "more_test.go:5")])
         shutil.rmtree(work, ignore_errors=True)
 
 

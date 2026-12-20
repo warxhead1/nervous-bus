@@ -403,7 +403,10 @@ def cover_python(root: Path, selectors: list[str], work: Path, test_filter: str 
     for line in outcomes.read_text().splitlines() if outcomes.exists() else []:
         o = json.loads(line)
         tid = o["nodeid"]
-        t = tests.setdefault(tid, {"seconds": 0.0, "status": "pass", "units": [], "def": o.get("def")})
+        d = o.get("def")
+        if d and os.path.isabs(d):
+            d = os.path.relpath(os.path.realpath(d.rsplit(":", 1)[0]), root) + ":" + d.rsplit(":", 1)[1]
+        t = tests.setdefault(tid, {"seconds": 0.0, "status": "pass", "units": [], "def": d})
         t["seconds"] = round(t["seconds"] + o["seconds"], 4)
         if o["outcome"] not in ("passed", "skipped"):
             t["status"] = "fail"
@@ -855,9 +858,12 @@ def do_cover(a) -> dict:
 
 
 def added_tests(root: Path, base: str, cov: dict) -> list[str]:
-    """Test ids in `cov` whose definition line was added since `base`."""
-    diff = run(["git", "diff", "-U0", f"{base}...HEAD"], cwd=root).stdout
+    """Test ids in `cov` whose definition line was added since `base`, committed or not."""
+    mb = run(["git", "merge-base", base, "HEAD"], cwd=root, check=True).stdout.strip()
+    diff = run(["git", "diff", "-U0", mb], cwd=root).stdout
     added = defaultdict(set)
+    for f in run(["git", "ls-files", "--others", "--exclude-standard"], cwd=root).stdout.splitlines():
+        added[f].update(range(1, 1_000_000))
     cur = None
     for line in diff.splitlines():
         if line.startswith("+++ "):

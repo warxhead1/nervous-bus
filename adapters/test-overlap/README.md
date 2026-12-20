@@ -6,8 +6,10 @@ runner that writes lcov (TypeScript through c8). JSON on stdout. See `SKILL.md` 
 - `cover` runs each test alone and records the source lines or blocks it executes. Test code is
   left out: `_test.go`, `test_*.py`, `tests/`, `#[cfg(test)]` blocks, and files that a
   `#[cfg(test)] mod x;` line pulls in. Child processes count: Go builds get `GOFLAGS=-cover` and
-  `GOCOVERDIR`, Python children get coverage's `patch = subprocess`, and Rust exports every
-  built executable as an object.
+  `GOCOVERDIR`, Python children get coverage's `patch = subprocess` plus a `sitecustomize` hook
+  that tags them with the parent test's id, and Rust exports every built executable as an object.
+- Coverage is not assertion. Two tests can run the same lines and check different behaviour, so
+  coverage candidates need `mutate` before anyone deletes a test.
 - `overlap` names tests with no unique coverage, tests that one other test covers completely, and
   a greedy removal set. The set drops the slowest test first and keeps every covered unit.
 - `mutate` runs `ub-gate mutate` with this tool as its test command. Each mutant runs only the
