@@ -244,6 +244,8 @@ class RustEndToEndTest(unittest.TestCase):
             cov = json.loads((work / "cov.json").read_text())
             t = {k.split("::")[-1]: v for k, v in cov["tests"].items()}
             self.assertEqual(sorted(t), ["both_signs", "neg_only", "runs_the_binary"])
+            # Ids name the package, not the checkout directory (to-rs-XXXX here).
+            self.assertTrue(all(k.startswith("absr/") for k in cov["tests"]), list(cov["tests"]))
             self.assertEqual({v["status"] for v in t.values()}, {"pass"})
             self.assertTrue(all(u.startswith("src/") for v in t.values() for u in v["units"]))
             self.assertIn("src/lib.rs:3", t["neg_only"]["units"])

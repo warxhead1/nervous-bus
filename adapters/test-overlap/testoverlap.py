@@ -323,7 +323,7 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
         env_t = dict(env, **renv)
         listing = run([exe, "--list", "--format", "terse"], cwd=pkgdir, env=env_t).stdout
         names = [l[:-len(": test")] for l in listing.splitlines() if l.endswith(": test")]
-        crate = pkgdir.name
+        crate = renv["CARGO_PKG_NAME"]
         for name in names:
             tid = f"{crate}/{kind}:{tname}::{name}"
             if test_filter and not fnmatch.fnmatch(tid, test_filter):
