@@ -55,6 +55,18 @@ class ParseTest(unittest.TestCase):
         units = to.parse_go_profile(text, "ex.com/m", lambda rel, ln: not to.is_test_path(rel))
         self.assertEqual(units, {"p/a.go:3-5"})
 
+    def test_lcov_maps_a_remapped_root_back_and_leaves_registry_crates_out(self):
+        d = Path(tempfile.mkdtemp(prefix="to-remap-"))
+        self.addCleanup(shutil.rmtree, d)
+        for f in ("src/lib.rs", "src/a.rs", "crates/x/src/b.rs"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).write_text("")
+        text = "".join(f"SF:{p}\nDA:1,1\nend_of_record\n" for p in (
+            "/ws-src/src/lib.rs", "/ws-src/src/a.rs", "/ws-src/crates/x/src/b.rs",
+            "/cargo-registry/src/index/dep-1.0/src/lib.rs"))
+        units = to.parse_lcov(text, d, lambda rel, ln: True)
+        self.assertEqual(units, {"src/lib.rs:1", "src/a.rs:1", "crates/x/src/b.rs:1"})
+
     def test_lcov_keeps_hit_lines_under_the_root(self):
         root = Path("/r")
         text = "SF:/r/src/a.rs\nDA:1,3\nDA:2,0\nend_of_record\nSF:/elsewhere/b.rs\nDA:1,1\nend_of_record\n"

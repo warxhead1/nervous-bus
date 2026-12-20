@@ -227,11 +227,35 @@ def cover_go(root: Path, selectors: list[str], work: Path, test_filter: str | No
 
 # ---------------------------------------------------------------- coverage: lcov (Rust and generic)
 
+def remap_prefix(paths: list[str], root: Path) -> str | None:
+    """Find the prefix a `--remap-path-prefix` put in place of the root (hearth's rustc wrapper
+    writes /hearth-src). The prefix that maps the most paths onto files under the root wins, so a
+    registry crate whose src/lib.rs happens to match a root file loses the vote."""
+    rs = str(root)
+    absp = [p for p in paths if os.path.isabs(p)]
+    if not absp or any(p == rs or p.startswith(rs + os.sep) for p in absp):
+        return None
+    votes = defaultdict(int)
+    for p in absp:
+        parts = p.split("/")
+        for i in range(2, len(parts)):
+            if (root / "/".join(parts[i:])).is_file():
+                votes["/".join(parts[:i])] += 1
+                break
+    if not votes:
+        return None
+    best = max(votes, key=votes.get)
+    return best if votes[best] >= 2 else None
+
+
 def parse_lcov(text: str, root: Path, keep) -> set[str]:
     units, cur = set(), None
+    pre = remap_prefix([l[3:].strip() for l in text.splitlines() if l.startswith("SF:")], root)
     for line in text.splitlines():
         if line.startswith("SF:"):
             p = line[3:].strip()
+            if pre and p.startswith(pre + "/"):
+                p = str(root / p[len(pre) + 1:])
             try:
                 cur = os.path.relpath(p, root) if os.path.isabs(p) else p
             except ValueError:
