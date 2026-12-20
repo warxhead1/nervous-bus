@@ -18,8 +18,9 @@ Every analysis runs with no network: a private network namespace (Linux
 settings for pip, npm, cargo, and Go. Where the namespace is unavailable the
 run stops; UB_GATE_NETWORK=allow runs it with the offline settings alone.
 
-Every gate also runs in a systemd user scope capped at 8G with no swap, so a
-mutant that loops and allocates is killed in its scope and counts as detected.
+Every gate also runs in a systemd user scope with no swap and a memory cap of
+half the host's RAM (at least 8G), so a mutant that loops and allocates is
+killed in its scope and counts as detected, and a large link still fits.
 UB_GATE_MEMORY_MAX sets the cap (systemd size syntax such as 4G); "off" removes it.
 
 Home: $UB_GATE_HOME, else $XDG_DATA_HOME/ub-gate, else ~/.local/share/ub-gate.
@@ -195,7 +196,21 @@ def offline_argv(argv: list[str]) -> list[str]:
         "Set UB_GATE_NETWORK=allow to run with offline settings only.", 4)
 
 
-DEFAULT_MEMORY_MAX = "8G"
+MIN_MEMORY_MAX_MB = 8 * 1024
+
+
+def default_memory_max(meminfo: str = "/proc/meminfo") -> str:
+    """Half of the host's RAM, never under 8G. A fixed 8G killed a large Rust link
+    (hearth-api, signal 9) that needed 28G, while half of a 62 GB host still stops a
+    runaway mutant well before global OOM. Hosts whose RAM is unreadable get 8G."""
+    try:
+        kb = int(re.search(r"^MemTotal:\s+(\d+) kB", Path(meminfo).read_text(), re.M).group(1))
+    except (OSError, AttributeError, ValueError):
+        return f"{MIN_MEMORY_MAX_MB}M"
+    return f"{max(MIN_MEMORY_MAX_MB, kb // 2048)}M"
+
+
+DEFAULT_MEMORY_MAX = default_memory_max()
 
 
 def memory_cap() -> str | None:
@@ -207,7 +222,7 @@ def memory_cap() -> str | None:
     stalls. UB_GATE_MEMORY_MAX sets the ceiling (systemd size syntax), and
     "off" or "infinity" removes it.
     """
-    cap = os.environ.get("UB_GATE_MEMORY_MAX", DEFAULT_MEMORY_MAX).strip()
+    cap = os.environ.get("UB_GATE_MEMORY_MAX", default_memory_max()).strip()
     return None if cap.lower() in ("", "off", "infinity") else cap
 
 
@@ -236,7 +251,7 @@ def capped_argv(argv: list[str]) -> list[str]:
     if cap is None:
         return argv
     if not scope_works(cap):
-        if cap != DEFAULT_MEMORY_MAX and scope_works(DEFAULT_MEMORY_MAX):
+        if "UB_GATE_MEMORY_MAX" in os.environ and scope_works(DEFAULT_MEMORY_MAX):
             die(f"UB_GATE_MEMORY_MAX={cap} is not a value systemd accepts (use 8G, 512M, or off)", 2)
         print(f"ub-gate: cannot start a systemd user scope with MemoryMax={cap}; "
               "running without the memory cap", file=sys.stderr)

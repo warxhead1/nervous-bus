@@ -119,7 +119,7 @@ whole module first. `mutate-go` covers only the file's package.
   to kill an equivalent mutant.
 - Mutator only runs mutants on covered lines. An uncovered line is a missing
   test, not a pass.
-- Every gate runs in a systemd user scope capped at 8G with no swap
+- Every gate runs in a systemd user scope capped at half the host's RAM (8G at least) with no swap
   (`UB_GATE_MEMORY_MAX`, `off` to remove). A mutant that loops and allocates
   is killed inside its scope and counts as detected. Without the cap, runaway
   test binaries took a 62 GB host into global OOM.
