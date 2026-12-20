@@ -527,7 +527,9 @@ def cmd_test(args) -> int:
         for n, paths in targets.items():
             log = open(Path(td) / f"{n}.log", "w+")
             junit = [f"--junitxml={os.environ['SETUP_TEST_JUNIT_DIR']}/{n}.xml"] if os.environ.get("SETUP_TEST_JUNIT_DIR") else []
-            jobs[n] = (subprocess.Popen(base + junit + paths, cwd=REPO, stdout=log, stderr=subprocess.STDOUT), log)
+            # A private basetemp: pytest prunes the shared pytest-of-<user> dir down to its newest
+            # runs, so concurrent pytest runs on the host deleted each other's live tmp_paths.
+            jobs[n] = (subprocess.Popen(base + junit + [f"--basetemp={td}/{n}"] + paths, cwd=REPO, stdout=log, stderr=subprocess.STDOUT), log)
         results = {}
         for n, (proc, log) in jobs.items():
             results[n] = proc.wait()
