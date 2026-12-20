@@ -828,7 +828,8 @@ def mutate(root: Path, cov_path: Path, files: list[str], workers: int, timeout: 
     lang = cov["lang"]
     if not shutil.which("ub-gate"):
         raise RuntimeError("ub-gate is not on PATH (the ub-mode plugin provides it)")
-    work = Path(tempfile.mkdtemp(prefix="mutate-", dir=CACHE.as_posix() if CACHE.exists() else None))
+    CACHE.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="mutate-", dir=CACHE))
     state = {"root": str(root), "cov": str(cov_path.resolve()), "files": files, "lang": lang,
              "matrix": str(work / "matrix.jsonl"), "timeout": timeout, "python": python,
              "target": str(work / "target")}
@@ -864,7 +865,12 @@ def detect_lang(root: Path) -> str:
 def do_cover(a) -> dict:
     root = Path(a.root).resolve()
     lang = a.lang or detect_lang(root)
-    work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix=f"cover-{lang}-", dir=None))
+    if a.work:
+        work = Path(a.work)
+    else:
+        # Never the system temp dir: a Rust instrumented target is gigabytes, and /tmp may be RAM.
+        CACHE.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f"cover-{lang}-", dir=CACHE))
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     if lang == "go":
