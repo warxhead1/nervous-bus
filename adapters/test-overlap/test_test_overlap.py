@@ -140,11 +140,16 @@ class FoldTest(unittest.TestCase):
             "f": {"seconds": 0.1, "status": "pass", "units": ["z.go:2-2"], "def": None},
         }}
         rep = to.analyze(cov)
-        mut = {"files": ["m.go"], "unique_killers": {"a": {"unique": 1}},
+        mut = {"files": ["m.go"], "unique_killers": {"a": {"unique": 1}}, "tests_killing": 2,
                "zero_unique_kill_tests": ["b", "c"], "removable_set": {"ids": ["b", "c"]}}
         f = to.fold_mutation(cov, rep, [mut], 10)
         self.assertEqual([t["test"] for t in f["confirmed"]["tests"]], ["b"])
         self.assertEqual(f["incidental_coverage_candidates"], 1)
+        # The same run with no kills at all is no evidence, so nothing is confirmed.
+        dead = dict(mut, unique_killers={}, tests_killing=0, zero_unique_kill_tests=["a", "b", "c"])
+        f = to.fold_mutation(cov, rep, [dead], 10)
+        self.assertEqual(f["confirmed"]["count"], 0)
+        self.assertEqual(f["skipped_reports_with_no_kills"], [["m.go"]])
 
 
 def have(tool):

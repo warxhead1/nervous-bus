@@ -508,6 +508,10 @@ def fold_mutation(cov: dict, rep: dict, reports: list[dict], top: int) -> dict:
     """Confirm coverage candidates with kill matrices: a test is confirmed when, in every mutated
     region it covers, it kills no mutant that no other test kills."""
     unique, covering, removable, mutated = set(), set(), set(), set()
+    # A run where no test killed any mutant proves nothing (often a broken redirect or harness).
+    # Folding it would confirm every candidate, so it is skipped and named.
+    skipped = [r.get("files", []) for r in reports if not r.get("tests_killing")]
+    reports = [r for r in reports if r.get("tests_killing")]
     for r in reports:
         mutated |= set(r.get("files", []))
         unique |= set(r.get("unique_killers", {}))
@@ -544,6 +548,7 @@ def fold_mutation(cov: dict, rep: dict, reports: list[dict], top: int) -> dict:
         "refuted": {"count": len(refuted), "tests": [{"test": t, "def": cov["tests"][t].get("def")} for t in refuted[:top]]},
         "precision": round(len(confirmed) / len(in_region), 3) if in_region else None,
         "mutation_only_removable": len(removable - greedy),
+        "skipped_reports_with_no_kills": skipped,
     }
 
 
