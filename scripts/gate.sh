@@ -12,16 +12,34 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tree="$(git rev-parse 'HEAD^{tree}')"
 
-python3 tools/check_self_hosted_guard.py
-python3 -m unittest tools/test_check_self_hosted_guard.py
-python3 -m unittest adapters/ci-watch/test_fork_guard.py
-python3 tools/check_private_schema_leak.py
-python3 -m unittest discover -s adapters/host-load -p 'test_*.py'
-python3 -m unittest discover -s adapters/needs-you -p 'test_*.py'
-python3 -m unittest discover -s adapters/argshape -p 'test_*.py'
-python3 -m unittest discover -s adapters/system-resource -p 'test_*.py'
-python3 -m unittest discover -s adapters/gate-receipt -p 'test_*.py'
-python3 tools/setup.py test
+# Every stage owns its temp dirs, so they run side by side; each log prints in stage order and
+# any red stage turns the gate red.
+logs="$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")"
+trap 'rm -rf "$logs"' EXIT
+stages=(
+  "python3 tools/check_self_hosted_guard.py"
+  "python3 -m unittest tools/test_check_self_hosted_guard.py"
+  "python3 -m unittest adapters/ci-watch/test_fork_guard.py"
+  "python3 tools/check_private_schema_leak.py"
+  "python3 -m unittest discover -s adapters/host-load -p test_*.py"
+  "python3 -m unittest discover -s adapters/needs-you -p test_*.py"
+  "python3 -m unittest discover -s adapters/argshape -p test_*.py"
+  "python3 -m unittest discover -s adapters/system-resource -p test_*.py"
+  "python3 -m unittest discover -s adapters/gate-receipt -p test_*.py"
+  "python3 tools/setup.py test"
+)
+pids=()
+for i in "${!stages[@]}"; do
+  # shellcheck disable=SC2086
+  set -f; ${stages[$i]} >"$logs/$i.log" 2>&1 & pids+=($!); set +f
+done
+red=0
+for i in "${!stages[@]}"; do
+  rc=0; wait "${pids[$i]}" || rc=$?
+  echo "+ ${stages[$i]}"; cat "$logs/$i.log"
+  if [ "$rc" -ne 0 ]; then echo "GATE RED: ${stages[$i]} exited $rc" >&2; red=1; fi
+done
+[ "$red" -eq 0 ] || exit 1
 
 if [ -z "${GATE_NO_RECEIPT:-}" ]; then
   python3 adapters/gate-receipt/gate_receipt.py write --suite gate --expect-tree "$tree"

@@ -22,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -491,6 +492,14 @@ def portable_targets(suites: dict, repo: Path = REPO) -> dict:
     return out
 
 
+def _xdist_workers() -> int:
+    """Workers per suite: 0 (serial) when pytest-xdist is missing; SETUP_TEST_WORKERS overrides."""
+    import importlib.util
+    if importlib.util.find_spec("xdist") is None:
+        return 0
+    return int(os.environ.get("SETUP_TEST_WORKERS", min(8, os.cpu_count() or 1)))
+
+
 def cmd_test(args) -> int:
     suites = discover_suites()
     if args.list:
@@ -509,11 +518,23 @@ def cmd_test(args) -> int:
         targets = {n: port.get(n) or [str(suites[n])] for n in args.suite}
     else:
         targets = portable_targets(suites)
-    results = {}
-    for n, paths in targets.items():
-        print(f"=== {n}", flush=True)
-        p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *paths], cwd=REPO)
-        results[n] = p.returncode
+    # Suites own their temp dirs, so they run side by side, and each fans out over xdist workers
+    # when it is installed. Output is buffered per suite and printed in suite order.
+    workers = _xdist_workers()
+    base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"] + (["-n", str(workers)] if workers else [])
+    jobs = {}
+    with tempfile.TemporaryDirectory(prefix="nb-test-") as td:
+        for n, paths in targets.items():
+            log = open(Path(td) / f"{n}.log", "w+")
+            junit = [f"--junitxml={os.environ['SETUP_TEST_JUNIT_DIR']}/{n}.xml"] if os.environ.get("SETUP_TEST_JUNIT_DIR") else []
+            jobs[n] = (subprocess.Popen(base + junit + paths, cwd=REPO, stdout=log, stderr=subprocess.STDOUT), log)
+        results = {}
+        for n, (proc, log) in jobs.items():
+            results[n] = proc.wait()
+            log.seek(0)
+            print(f"=== {n}", flush=True)
+            sys.stdout.write(log.read())
+            log.close()
     print("\nsummary:")
     for n, rc in results.items():
         label = "pass" if rc == 0 else ("no tests collected" if rc == 5 else f"FAIL (rc {rc})")
