@@ -359,6 +359,7 @@ class PythonMutateTest(unittest.TestCase):
             rep = json.loads(p.stdout)
             self.assertGreater(rep["status"]["killed"], 0, rep)
             self.assertIn("tests/test_absm.py::test_neg", rep["unique_killers"])
+            self.assertEqual(list(d.rglob("*outcomes*.jsonl")), [])
         finally:
             shutil.rmtree(d, ignore_errors=True)
             shutil.rmtree(d.parent / (d.name + "-work"), ignore_errors=True)

@@ -777,7 +777,8 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
                 return set(tests), "build_error"
         return failed, "ok"
     if lang == "python":
-        out = cwd / ".test-overlap-outcomes.jsonl"
+        # Outside the checkout, and one file per run so a crashed run's lines are never read.
+        out = Path(state.get("_dir") or cwd) / f"outcomes-{os.getpid()}-{time.monotonic_ns()}.jsonl"
         root = Path(state["root"])
         redirect = {}
         for rel in state["files"]:
@@ -832,6 +833,7 @@ def rust_targets(tests) -> list[str]:
 def killrun(state_path: Path) -> int:
     """The --test-command ub-gate's mutator runs in each worker. Records which tests kill the mutant."""
     state = json.loads(state_path.read_text())
+    state["_dir"] = str(state_path.parent)
     cwd = Path.cwd()
     root = Path(state["root"])
     cov = json.loads(Path(state["cov"]).read_text())
