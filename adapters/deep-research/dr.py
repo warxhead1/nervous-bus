@@ -122,7 +122,9 @@ UI = {
     "signed_out": ("button", r"^Sign in( to |$)"),
     # 2026-12-19 agent layout: "Ask Gemini", renamed "What do you want to research?" once Deep research is on.
     "prompt": [("textbox", r"^Enter a prompt"), ("textbox", r"^Ask Gemini\b"),
-               ("textbox", r"^What do you want to research")],
+               ("textbox", r"^What do you want to research"),
+               # Canvas renames the box; _clear_canvas turns Canvas off before anything else is done.
+               ("textbox", r"^Let.s write or build together")],
     # Since 2026-11-29 the composer has a model picker. Deep research never produces a plan on the
     # sticky "Neon" model (stuck on "Generating research plan"), so the engine selects Auto first.
     # The 2026-12-19 agent layout labels the picker "Selected model: <name>".
@@ -137,6 +139,8 @@ UI = {
     # Deep research selected. Since 2026-11-27 Gemini shows no "Deselect Deep research" chip;
     # the composer gains a "Sources, ..." button instead (absent in plain chat). The chip is the fallback.
     "deep_research_on": [("button", r"^Sources\b"), ("button", r"^Deselect Deep research")],
+    # 2026-12-20: a stray click in the tools menu turned Canvas on. Its composer chip is the only sign.
+    "canvas_on": ("button", r"^Deselect Canvas$"),
     "send": ("button", r"^Send message"),
     # the plan card shown before the research starts.
     "start_research": ("button", r"^Start research$"),
@@ -206,6 +210,21 @@ STARTING_TEXT = re.compile(r"Starting research\.\.\.")
 # Gemini's closing line once the research is done. The report card under it may be collapsed,
 # and then no report toolbar is on the page (observed 2026-11-26 on an unattended run).
 COMPLETED_TEXT = re.compile(r"I.ve completed your research", re.I)
+# Icon ligatures leak into innerText as snake_case words glued to the caption ("progress_activityStarting research...").
+_ICON_LIGATURE = re.compile(r"\b[a-z]+(?:_[a-z]+)+(?=[A-Z])")
+
+
+def is_stub_report(markdown):
+    """True when the extracted 'report' is empty or only the progress caption of a run that has not
+    produced one yet. Gemini shows the report toolbar (Docs) before the report body exists, so the
+    toolbar alone proves nothing (2026-12-19: five runs saved 'Starting research...' as the report)."""
+    text = _ICON_LIGATURE.sub("", markdown or "").strip()
+    text = re.sub(r"^progress_activity", "", text).strip()
+    if not text:
+        return True
+    return "\n" not in text and bool(STARTING_TEXT.search(text) or re.search(r"(\.\.\.|\u2026)$", text))
+
+
 CONVERSATION_URL = re.compile(r"^https://gemini\.google\.com/app/([A-Za-z0-9_-]+)")
 
 # OBSERVED: the finished report body inside the immersive panel. The panel also holds the
@@ -336,7 +355,8 @@ def report_card_ref(snapshot):
 LAYOUTS = [
     # 2026-12-19: "Try your new agent" splash, "Ask Gemini" box, "Selected model" picker, Chat/Task tabs.
     ("agent-2026-12", [("heading", r"^Try your new agent"), ("textbox", r"^Ask Gemini\b"),
-                       ("textbox", r"^What do you want to research"), ("button", r"^Selected model: "),
+                       ("textbox", r"^What do you want to research"), ("textbox", r"^Let.s write or build together"),
+                       ("button", r"^Selected model: "),
                        ("button", r"^Open input menu to select tools"), ("tablist", r"^Conversation mode$")]),
     # 2026-11-26 to 2026-12-19: "Enter a prompt for Gemini" box, "Upload & tools" button, mode picker.
     ("classic-2026-11", [("textbox", r"^Enter a prompt"), ("button", r"^(Upload & tools|Tools)$"),
@@ -544,7 +564,8 @@ class OrcaBrowser:
               "'button,[role=button],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio]'));"
               "for(var i=0;i<res.length;i++){var re=new RegExp(res[i]);"
               "var b=all.find(function(x){return !x.disabled&&x.getAttribute('aria-disabled')!=='true'&&"
-              "re.test((x.getAttribute('aria-label')||x.innerText||'').trim());});"
+              "(function(t){return re.test(t)||t.split('\\n').some(function(l){return re.test(l.trim());});})"
+              "((x.getAttribute('aria-label')||x.innerText||'').trim());});"
               "if(b){b.click();return true;}}return false;})(%s)" % json.dumps(list(patterns)))
         return self.eval(js)
 
@@ -647,11 +668,46 @@ class GeminiWebEngine(Engine):
                 self.sleep(1.0)
         return None
 
+    def _settle(self, snap):
+        """Re-snapshot until two reads agree: a menu that is still animating moves its items, and a click
+        aimed at a stale position lands on the neighbour (2026-12-20: Canvas toggled instead of More tools)."""
+        for _ in range(5):
+            self.sleep(0.4)
+            nxt = self.browser.snapshot()
+            if nxt == snap:
+                return snap
+            snap = nxt
+        return snap
+
+    def _clear_canvas(self, snap):
+        """Turn Canvas off when its chip is on the composer. Canvas renames the prompt box and hides the
+        research tools. Returns a fresh snapshot with the chip gone."""
+        if not find_ref(snap, "canvas_on"):
+            return snap
+        self._step = "canvas off"
+        done = self._click_until(snap, "canvas_on", lambda s: not find_ref(s, "canvas_on"))
+        if not done:
+            raise DrError("Canvas is on and the chip would not switch it off", EXIT_API)
+        return done
+
     def _open_tools_menu(self, snap, item="deep_research"):
-        """Open the tools menu and, when the entry sits under 'More tools', expand that submenu."""
+        """Open the tools menu and, when the entry sits under 'More tools', expand that submenu.
+        A stray Canvas toggle is undone and the menu opened again once."""
+        snap = self._clear_canvas(snap)
+        for attempt in (0, 1):
+            try:
+                return self._open_tools_menu_once(snap, item)
+            except DrError as e:
+                snap = self.browser.snapshot()
+                if attempt or not find_ref(snap, "canvas_on"):
+                    raise
+                snap = self._clear_canvas(snap)
+
+    def _open_tools_menu_once(self, snap, item):
         snap = (self._click_until(snap, "tools", lambda s: find_ref(s, item) or find_ref(s, "more_tools"))
                 or self._until(item, "the tools menu entry"))
         if not find_ref(snap, item) and find_ref(snap, "more_tools"):
+            snap = self._settle(snap)
             snap = (self._click_until(snap, "more_tools", lambda s: find_ref(s, item),
                                       already=lambda s: bool(find_ref(s, item)))
                     or self._until(item, "the tools menu entry"))
@@ -808,6 +864,7 @@ class GeminiWebEngine(Engine):
         snap = self._until("prompt", "the prompt box")
         if find_ref(snap, "signed_out"):
             raise DrError(SIGNED_OUT, EXIT_LOGIN)
+        snap = self._clear_canvas(snap)
         snap = self._select_auto_model(snap)
         if find_ref(snap, "deep_research_on"):
             pass  # Gemini kept the research mode selected from an earlier chat; toggling it would switch it off.
@@ -821,6 +878,7 @@ class GeminiWebEngine(Engine):
             else:
                 snap = (self._select_mode(snap)
                         or self._until("deep_research_on", "the research-mode chip (mode not selected)"))
+        snap = self._clear_canvas(snap)
         self._step = "fill"
         b.fill(find_ref(snap, "prompt"), question)
         self._filled = True
@@ -854,12 +912,14 @@ class GeminiWebEngine(Engine):
                 snap = b.snapshot()
                 running = find_ref(snap, "running")
         if find_ref(snap, "report_done") and not running:
-            raw = json.loads(b.eval(AGENT_REPORT_JS % (json.dumps(AGENT_REPORT_SELECTOR),
-                                                      json.dumps(AGENT_SOURCE_CARD_SELECTOR))) or "{}")
-            if not raw.get("markdown"):  # the pre-2026-12-19 immersive panel
-                raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR),
-                                                    json.dumps(UNUSED_SOURCES_SELECTOR))) or "{}")
-            return dict(base, state="completed", markdown=raw.get("markdown", ""), consulted=raw.get("consulted", []))
+            raw = self._read_report()
+            if is_stub_report(raw.get("markdown")) and COMPLETED_TEXT.search(snap) and report_card_ref(snap):
+                b.click(report_card_ref(snap))  # the panel holds the stub: open the real report
+                raw = self._read_report()
+            if not is_stub_report(raw.get("markdown")):
+                return dict(base, state="completed", markdown=raw.get("markdown", ""), consulted=raw.get("consulted", []))
+            # The toolbar is up but the report is not: keep waiting rather than record a stub.
+            return dict(base, state="in_progress")
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")
         if STARTING_TEXT.search(snap):
@@ -871,6 +931,15 @@ class GeminiWebEngine(Engine):
         else:
             self._starting_since = None
         return dict(base, state="in_progress")
+
+    def _read_report(self):
+        b = self.browser
+        raw = json.loads(b.eval(AGENT_REPORT_JS % (json.dumps(AGENT_REPORT_SELECTOR),
+                                                  json.dumps(AGENT_SOURCE_CARD_SELECTOR))) or "{}")
+        if not raw.get("markdown"):  # the pre-2026-12-19 immersive panel
+            raw = json.loads(b.eval(REPORT_JS % (json.dumps(REPORT_SELECTORS), json.dumps(USED_SOURCES_SELECTOR),
+                                                json.dumps(UNUSED_SOURCES_SELECTOR))) or "{}")
+        return raw
 
     def cancel(self, ident):
         self.browser.close()
@@ -917,6 +986,7 @@ class GeminiWebEngine(Engine):
         snap = self._until("prompt", "the prompt box")
         if find_ref(snap, "signed_out"):
             raise DrError(SIGNED_OUT, EXIT_LOGIN)
+        snap = self._clear_canvas(snap)
         if not find_ref(snap, "image_on"):
             self._step = "tools menu"
             snap = self._open_tools_menu(snap, "create_image")
@@ -1246,6 +1316,9 @@ def execute_run(engine, question, cfg, runs_dir, delete_remote=False,
         delay = min(delay * 1.5, float(cfg["poll_max"]))
     write_json(rdir / "interaction.json", raw)
     text, usage, cites = engine.parse(raw) if raw else ("", {}, [])
+    if st == "completed" and is_stub_report(text):
+        st = "failed"
+        run["error"] = f"the saved report is a stub ({text.strip()[:60]!r}), not a report"
     run.update(status=st, finished=now_iso(), usage=usage,
                report_md=text if st == "completed" else "",
                citations=cites if st == "completed" else [],

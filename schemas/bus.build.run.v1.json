@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/bus.build.run.v1.json",
+  "title": "bus.build.run v1",
+  "description": "One build or test invocation recorded by buildtrace (claude-hook-fast cmd/buildtrace) and published in batches by adapters/buildtrace. Wall time is measured around the tool, CPU and max RSS come from wait4 (the tool plus every child it reaped). A run started inside another traced run names it in `parent`, so totals count top-level runs only. git describes the checkout the run built in: for a worktree, common_dir and canonical name the repo it belongs to. who carries the agent session from the environment, the systemd unit from the cgroup, CI runner facts and the parent process chain. Argument values that look like credentials are replaced by ***.",
+  "type": "object",
+  "required": ["specversion", "id", "source", "type", "datacontenttype", "time", "data"],
+  "properties": {
+    "specversion": {"type": "string", "const": "1.0"},
+    "id": {"type": "string"},
+    "source": {"type": "string"},
+    "type": {"type": "string", "const": "bus.build.run.v1"},
+    "datacontenttype": {"type": "string", "const": "application/json"},
+    "time": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["v", "id", "host", "tool", "verb", "argv", "start", "wall_s", "user_s", "sys_s", "max_rss_kb", "exit", "pid", "cwd", "who"],
+      "properties": {
+        "v": {"type": "integer", "const": 1},
+        "id": {"type": "string", "pattern": "^[0-9a-f]{28}$", "description": "12 hex digits of start milliseconds, then 16 random hex digits."},
+        "parent": {"type": "string", "description": "id of the traced run this one ran inside."},
+        "host": {"type": "string", "minLength": 1},
+        "tool": {"type": "string", "description": "go, cargo, make, npm, pnpm, pytest, blender, hearth-build, gate.sh, or the command's base name."},
+        "verb": {"type": "string", "description": "Subcommand or target: test, build, run:<script>, gate, python:<script> for blender -b."},
+        "argv": {"type": "array", "items": {"type": "string", "maxLength": 210}, "maxItems": 25},
+        "start": {"type": "string", "format": "date-time"},
+        "wall_s": {"type": "number", "minimum": 0},
+        "user_s": {"type": "number", "minimum": 0},
+        "sys_s": {"type": "number", "minimum": 0},
+        "max_rss_kb": {"type": "integer", "minimum": 0},
+        "exit": {"type": "integer", "description": "Exit status; 128+N when the tool died by signal N."},
+        "signal": {"type": "string", "pattern": "^SIG[A-Z0-9]+$"},
+        "pid": {"type": "integer", "description": "The wrapper's pid. cargo-pool logs the same pid when it execs buildtrace."},
+        "pre_us": {"type": "integer", "minimum": 0, "description": "Microseconds from the wrapper's main to the tool's fork: the traced path's own start-up cost."},
+        "cwd": {"type": "string"},
+        "partial": {"type": "boolean"},
+        "git": {
+          "type": "object",
+          "required": ["toplevel", "repo", "worktree", "common_dir", "canonical", "bare"],
+          "properties": {
+            "toplevel": {"type": "string"},
+            "repo": {"type": "string", "description": "origin url's last element, else the canonical directory's name."},
+            "branch": {"type": "string"},
+            "head": {"type": "string"},
+            "tree": {"type": "string", "description": "HEAD's tree hash, filled by the publisher. The working tree may differ."},
+            "worktree": {"type": "boolean"},
+            "worktree_name": {"type": "string"},
+            "common_dir": {"type": "string"},
+            "canonical": {"type": "string", "description": "The main checkout, or the bare repo for a bare-repo worktree."},
+            "bare": {"type": "boolean"}
+          }
+        },
+        "who": {
+          "type": "object",
+          "required": ["label"],
+          "properties": {
+            "label": {"type": "string", "description": "lane:<id>, ci:<runner>, claude:<session8>, codex:<id8>, agent:<comm>, unit:<name>, proc:<comm> or unknown, first match wins."},
+            "claude_session": {"type": "string"},
+            "codex_session": {"type": "string"},
+            "lane": {"type": "string"},
+            "orca_worktree": {"type": "string"},
+            "unit": {"type": "string"},
+            "agent": {"type": "string"},
+            "ci": {
+              "type": "object",
+              "properties": {
+                "runner": {"type": "string"}, "repo": {"type": "string"}, "workflow": {"type": "string"},
+                "job": {"type": "string"}, "run_id": {"type": "string"}
+              }
+            },
+            "chain": {
+              "type": "array", "maxItems": 12,
+              "items": {"type": "object", "required": ["pid", "comm"],
+                        "properties": {"pid": {"type": "integer"}, "comm": {"type": "string"}}}
+            }
+          }
+        },
+        "cache": {
+          "type": "object",
+          "properties": {
+            "sccache": {
+              "type": "object",
+              "description": "Change in the shared sccache server's counters across a cargo run of 2 s or more. overlap marks a delta that may include a concurrent cargo run.",
+              "properties": {
+                "requests": {"type": "integer"}, "hits": {"type": "integer"}, "misses": {"type": "integer"},
+                "not_cacheable": {"type": "integer"}, "overlap": {"type": "boolean"}
+              }
+            },
+            "cargo_pool": {
+              "type": "object",
+              "description": "cargo-pool's decision for this run, from its events.jsonl.",
+              "properties": {
+                "event": {"type": "string", "description": "hit, miss or pass."},
+                "reason": {"type": "string"}, "slot": {"type": "string"}, "project": {"type": "string"},
+                "verb": {"type": "string"}, "ts": {"type": "string"}, "pid": {"type": "integer"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

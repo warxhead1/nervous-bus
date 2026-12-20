@@ -5,6 +5,9 @@
 #
 #   scripts/gate.sh            run the gate, write the receipt on success
 #   GATE_NO_RECEIPT=1 ...      run without writing one
+# buildtrace records the gate run. The line does nothing when buildtrace is absent or already wraps it.
+[ "${BUILDTRACE_GATE:-}" = "$0" ] || ! command -v buildtrace >/dev/null 2>&1 ||
+  BUILDTRACE_GATE="$0" exec buildtrace exec --tool gate.sh --verb gate --dir "${0%/*}" -- "$BASH" "$0" "$@"
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tree="$(git rev-parse 'HEAD^{tree}')"

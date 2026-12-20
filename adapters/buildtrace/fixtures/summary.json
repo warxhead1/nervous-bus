@@ -1,0 +1,113 @@
+{
+  "since": "2026-12-19T04:13:00Z",
+  "until": "2026-12-20T04:13:00Z",
+  "host": "host1",
+  "runs": 2,
+  "top_level_runs": 2,
+  "wall_s": 0.541,
+  "cpu_s": 0.159,
+  "fails": 1,
+  "by_repo": [
+    {
+      "key": "claude-hook-fast",
+      "runs": 1,
+      "wall_s": 0.539,
+      "cpu_s": 0.158,
+      "fails": 0,
+      "worktrees": [
+        {
+          "key": "/home/user/data2/worktrees/claude-hook-fast/buildtrace",
+          "runs": 1,
+          "wall_s": 0.539,
+          "cpu_s": 0.158,
+          "fails": 0
+        }
+      ]
+    },
+    {
+      "key": "arpg-survivors",
+      "runs": 1,
+      "wall_s": 0.002,
+      "cpu_s": 0.001,
+      "fails": 1,
+      "worktrees": [
+        {
+          "key": "/home/user/data2/worktrees/arpg-survivors/agent-a14aa534976da774e",
+          "runs": 1,
+          "wall_s": 0.002,
+          "cpu_s": 0.001,
+          "fails": 1
+        }
+      ]
+    }
+  ],
+  "slowest_verbs": [
+    {
+      "tool": "go",
+      "verb": "vet",
+      "repo": "claude-hook-fast",
+      "runs": 1,
+      "wall_s": 0.539,
+      "wall_p50": 0.539,
+      "wall_p95": 0.539,
+      "wall_max": 0.539,
+      "cpu_s": 0.158,
+      "max_rss_kb": 32396
+    },
+    {
+      "tool": "sh",
+      "verb": "exit 2",
+      "repo": "arpg-survivors",
+      "runs": 1,
+      "wall_s": 0.002,
+      "wall_p50": 0.002,
+      "wall_p95": 0.002,
+      "wall_max": 0.002,
+      "cpu_s": 0.001,
+      "max_rss_kb": 6612
+    }
+  ],
+  "tools": [
+    {
+      "key": "go",
+      "runs": 1,
+      "wall_s": 0.539,
+      "cpu_s": 0.158,
+      "fails": 0
+    },
+    {
+      "key": "sh",
+      "runs": 1,
+      "wall_s": 0.002,
+      "cpu_s": 0.001,
+      "fails": 1
+    }
+  ],
+  "who": [
+    {
+      "key": "claude:00000000",
+      "runs": 2,
+      "wall_s": 0.541,
+      "cpu_s": 0.159,
+      "fails": 1
+    }
+  ],
+  "cache": {
+    "cargo_pool": {},
+    "cargo_pool_hit_rate": null,
+    "cargo_pool_miss_reasons": {},
+    "sccache": {
+      "requests": 0,
+      "hits": 0,
+      "misses": 0,
+      "not_cacheable": 0
+    },
+    "sccache_hit_rate": null,
+    "sccache_runs": 0
+  },
+  "pre_exec_us": {
+    "p50": 721,
+    "p95": 721,
+    "max": 721
+  }
+}
