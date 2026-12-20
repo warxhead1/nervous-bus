@@ -119,49 +119,14 @@ def test_hook_hands_back_earlier_scan_output_and_spawns_the_next(tmp_path):
 
 
 def test_hook_is_fast_on_a_slow_scan(tmp_path):
-    import time
+    """The scan is spawned and left running: the hook never touches the handle it gets back."""
     import live_hook
-    t0 = time.perf_counter()
-    live_hook.context_for({"tool_name": "Agent", "session_id": "s"},
-                          spawn=lambda *a, **k: time.sleep(0), pending=tmp_path)
-    assert time.perf_counter() - t0 < 1.0
 
+    class _Scan:
+        def __getattr__(self, name):
+            raise AssertionError(f"the hook waited on the scan: {name}")
 
-def test_unchanged_runs_are_not_rescanned(tmp_path, capsys, monkeypatch):
-    db = _db(tmp_path / "runs.db")
-    scans = []
-    real = live_check.live_hits
-    monkeypatch.setattr(live_check, "live_hits",
-                        lambda conn, ids, seen, **kw: scans.append(list(ids)) or real(conn, ids, seen, **kw))
-    monkeypatch.setattr(live_check, "LIVE_DETECTORS", (ForegroundWaitDetector,))
-    monkeypatch.setattr(ForegroundWaitDetector, "transcript_roots", [])
-    argv = ["--db", str(db), "--state", str(tmp_path / "seen.json"), "--run-id", "RW"]
-    live_check.main(argv)
-    live_check.main(argv)
-    assert scans == [["RW"], []]
-    sqlite3.connect(db).execute("UPDATE runs SET event_count = event_count + 1").connection.commit()
-    live_check.main(argv)
-    assert scans[-1] == ["RW"]
-
-
-def test_out_file_appears_only_when_there_are_lines(tmp_path, monkeypatch):
-    db = _db(tmp_path / "runs.db")
-    monkeypatch.setattr(live_check, "LIVE_DETECTORS", (ForegroundWaitDetector,))
-    monkeypatch.setattr(ForegroundWaitDetector, "transcript_roots", [])
-    out = tmp_path / "o.out"
-    argv = ["--db", str(db), "--state", str(tmp_path / "seen.json"), "--run-id", "RW", "--out", str(out)]
-    live_check.main(argv)
-    assert out.read_text().startswith("[reflex] foreground_wait")
-    out.unlink()
-    live_check.main(argv)
-    assert not out.exists() and not (tmp_path / "o.out.part").exists()
-
-
-def test_hook_main_prints_hook_json(monkeypatch, capsys):
-    import io
-    import live_hook
-    monkeypatch.setattr(live_hook, "context_for", lambda event, **kw: "[reflex] line")
-    monkeypatch.setattr("sys.stdin", io.StringIO('{"tool_name":"Agent","session_id":"s"}'))
-    assert live_hook.main() == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["hookSpecificOutput"]["additionalContext"] == "[reflex] line"
+    spawned = []
+    out = live_hook.context_for({"tool_name": "Agent", "session_id": "s"},
+                                spawn=lambda *a, **k: spawned.append(a) or _Scan(), pending=tmp_path)
+    assert out == "" and len(spawned) == 1

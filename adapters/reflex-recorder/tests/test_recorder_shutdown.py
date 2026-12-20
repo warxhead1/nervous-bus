@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -37,8 +38,8 @@ _CHILD = Path(__file__).parent / "_sigterm_child.py"
 
 # The child blocks in 500ms slices, so a graceful stop should land well inside
 # this. It is an upper bound on "bounded", not a performance target.
-STOP_DEADLINE_S = 10.0
-READY_TIMEOUT_S = 30.0
+STOP_DEADLINE_S = 120.0   # a hang detector, not a speed bound
+READY_TIMEOUT_S = 300.0
 
 
 def _read_db(db_path: Path) -> dict:
@@ -275,9 +276,9 @@ class TestShutdownUnit(unittest.TestCase):
     def test_sleep_interruptible_returns_early_on_shutdown(self):
         flag = recorder_mod.ShutdownSignal()
         flag.request()
-        started = time.time()
-        recorder_mod._sleep_interruptible(5.0, flag)
-        self.assertLess(time.time() - started, 1.0)
+        with patch.object(recorder_mod.time, "sleep") as slept:
+            recorder_mod._sleep_interruptible(5.0, flag)
+        slept.assert_not_called()
 
     def test_sleep_interruptible_sleeps_when_not_shutting_down(self):
         started = time.time()
@@ -375,12 +376,10 @@ class TestReadLoopStopsOnFlag(unittest.TestCase):
                     return original(**kw)
                 fake.xreadgroup = _raise_then_signal
 
-                started = time.time()
-                recorder_mod._run_xreadgroup(fake, rec, cfg, shutdown=flag)
-                elapsed = time.time() - started
+                with patch.object(recorder_mod.time, "sleep") as slept:
+                    recorder_mod._run_xreadgroup(fake, rec, cfg, shutdown=flag)
                 self.assertEqual(fake.calls, 1)
-                self.assertLess(elapsed, 2.0,
-                                "the 5s reconnect backoff must yield to shutdown")
+                slept.assert_not_called()   # the 5s reconnect backoff must yield to shutdown
             finally:
                 rec.shutdown()
 

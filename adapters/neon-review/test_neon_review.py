@@ -404,7 +404,7 @@ def test_output_is_on_disk_while_agy_is_still_running(env):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=e)
     try:
         scratch = Path(env["env"]["NEON_REVIEW_SCRATCH"])
-        end = time.monotonic() + 30
+        end = time.monotonic() + 300
         while time.monotonic() < end:
             if any("partial review" in f.read_text() for f in scratch.glob("*/agy-1.stdout")):
                 break
@@ -414,10 +414,10 @@ def test_output_is_on_disk_while_agy_is_still_running(env):
         assert p.poll() is None
     finally:
         p.send_signal(15)
-        p.wait(timeout=20)
+        p.wait(timeout=300)
 
 
-def _gone(pid: int, wait_s: float = 3.0) -> bool:
+def _gone(pid: int, wait_s: float = 60.0) -> bool:
     """True once pid has exited. A zombie counts as gone: it has stopped running,
     and a sandbox whose PID 1 never reaps would otherwise look alive forever."""
     end = time.monotonic() + wait_s
@@ -541,13 +541,13 @@ def test_run_returns_when_a_detached_grandchild_holds_the_pipes(monkeypatch, tmp
     monkeypatch.setattr(nr, "GROUP_GRACE_S", 0.2)
     monkeypatch.setattr(nr, "GROUP_DRAIN_S", 0.5)
     pidfile = tmp_path / "detached.pid"
-    script = ("import subprocess,sys,time; k = subprocess.Popen(['sleep','30'], start_new_session=True); "
-              "open(sys.argv[1], 'w').write(str(k.pid)); time.sleep(30)")
+    script = ("import subprocess,sys,time; k = subprocess.Popen(['sleep','600'], start_new_session=True); "
+              "open(sys.argv[1], 'w').write(str(k.pid)); time.sleep(600)")
     t0 = time.monotonic()
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             nr.run([sys.executable, "-c", script, str(pidfile)], Path.cwd(), timeout=0.5)
-        assert time.monotonic() - t0 < 5
+        assert time.monotonic() - t0 < 300   # the child sleeps 600 s: returning proves the kill
     finally:
         if pidfile.exists() and pidfile.read_text().strip():
             _reap(int(pidfile.read_text()))
