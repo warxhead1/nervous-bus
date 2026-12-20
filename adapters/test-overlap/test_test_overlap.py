@@ -141,6 +141,14 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(rep["survivors"], ["f:2 q"])
 
 
+class RustTargetsTest(unittest.TestCase):
+    def test_a_mutant_builds_only_the_targets_that_hold_its_tests(self):
+        self.assertEqual(to.rust_targets(["p/test:it::a::b", "p/lib:p::c"]), ["--lib", "--test", "it"])
+        self.assertEqual(to.rust_targets(["p/bin:p-cli::d"]), ["--bin", "p-cli"])
+        self.assertEqual(to.rust_targets(["p/cdylib:p::e", "p/lib:p::f"]), [])
+        self.assertEqual(to.rust_targets(["no-shape"]), [])
+
+
 class FoldTest(unittest.TestCase):
     def test_only_a_test_whose_target_file_was_mutated_is_judged(self):
         cov = {"lang": "go", "tests": {

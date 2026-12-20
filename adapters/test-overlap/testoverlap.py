@@ -803,7 +803,8 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
         names = sorted({meta.get(t, {}).get("name") or t.split("::", 1)[1] for t in tests})
         crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
         env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
-        args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []), "--", "--exact", *names]
+        args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []),
+                *rust_targets(tests), "--", "--exact", *names]
         r = run(args, cwd=cwd, env=env, timeout=state["timeout"])
         if "error[E" in r.stderr or ("could not compile" in r.stderr):
             return set(tests), "build_error"
@@ -811,6 +812,21 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
         failed = {t for t in tests if (meta.get(t, {}).get("name") or t.split("::", 1)[1]) in bad}
         return failed, "ok"
     raise RuntimeError(f"mutate does not support {lang}")
+
+
+def rust_targets(tests) -> list[str]:
+    """Cargo target flags for the test binaries that hold these ids (`pkg/kind:target::name`), so a
+    mutant builds and runs only those. Unknown id shapes fall back to every target."""
+    flags = set()
+    for t in tests:
+        m = re.match(r"^[^/]+/(\w+):([^:]+)::", t)
+        if not m:
+            return []
+        kind, name = m.groups()
+        flags.add(("--lib",) if kind == "lib" else (f"--{kind}", name) if kind in ("bin", "test", "bench", "example") else ())
+    if () in flags:
+        return []
+    return [a for f in sorted(flags) for a in f]
 
 
 def killrun(state_path: Path) -> int:
