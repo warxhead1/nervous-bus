@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -72,6 +73,7 @@ class FakeOrca:
         ("agent_home_auto", r"^Open input menu"): "agent_tools_menu",
         ("agent_tools_menu", r"^More tools"): "agent_tools_menu_more",
         ("agent_tools_menu_more", r"^Deep research"): "agent_composer_dr",
+        ("agent_canvas_on", r"^Deselect Canvas"): "agent_home_auto",
     }
     # Real signed-in captures (scrubbed); "failed" is the only synthetic one (no real failure was observed).
     SNAP = {"tools_menu_collapsed": "tools_menu_collapsed", "tools_menu_more": "tools_menu_more",
@@ -81,7 +83,8 @@ class FakeOrca:
             "plan": "plan", "done": "done", "failed": "synthetic_failed",
             "running": "running", "done_collapsed": "done_collapsed",
             **{k: k for k in ("agent_home", "agent_model_menu", "agent_home_auto", "agent_tools_menu",
-                              "agent_tools_menu_more", "agent_composer_dr")}}
+                              "agent_tools_menu_more", "agent_composer_dr",
+                              "agent_canvas_on", "agent_menu_no_deep_research")}}
 
     def __init__(self, end="done", running_polls=2, first="composer", first_snap=None, report=None):
         self.report = report or SMALL_REPORT
@@ -2060,6 +2063,119 @@ def test_agent_layout_collapsed_report_card_is_found():
     assert dr.report_card_ref(collapsed) == "@e49"
     assert not dr.find_ref(collapsed, "report_done")
     assert dr.report_card_ref(snap("done_collapsed"))  # the older clickable status still works
+
+
+def test_canvas_chip_is_found_in_the_failure_bundle_dom():
+    """failed-20261220T034116Z: a stray Canvas toggle renamed the box, so the prompt step timed out."""
+    s = snap("agent_canvas_on")
+    assert dr.find_ref(s, "canvas_on") == "@e30"
+    assert dr.find_ref(s, "prompt") == "@e31"
+    assert dr.detect_layout(s) == "agent-2026-12"
+    assert not dr.find_ref(snap("agent_home_auto"), "canvas_on")
+
+
+def test_menu_without_deep_research_is_the_collapsed_agent_menu():
+    """failed-20261220T033219Z: Deep research is not top-level; Canvas sits right above More tools."""
+    s = snap("agent_menu_no_deep_research")
+    assert not dr.find_ref(s, "deep_research") and dr.find_ref(s, "more_tools") == "@e42"
+    assert re.search(r"menuitemcheckbox \"Canvas\" \[checked=false", s)
+
+
+def test_start_turns_off_canvas_left_on_by_an_earlier_run(tmp_path):
+    fake = FakeOrca(first="agent_canvas_on")
+    run, fake, _ = run_it(tmp_path, runner=fake)
+    clicks = [c[2] for c in fake.calls if c[0] == "click"]
+    assert clicks[0] == "@e30" and run["status"] == "completed" and fake.filled == "What is AAIF?"
+
+
+def test_stray_canvas_toggle_in_the_tools_menu_is_undone_and_the_menu_reopened(tmp_path):
+    class Stray(FakeOrca):
+        struck = False
+
+        def _click(self, ref):
+            before = self.phase
+            super()._click(ref)
+            if before == "agent_tools_menu" and self.phase == "agent_tools_menu_more" and not self.struck:
+                self.struck, self.phase = True, "agent_canvas_on"  # the click landed on Canvas instead
+    fake = Stray(first="agent_home_auto")
+    run, fake, _ = run_it(tmp_path, runner=fake)
+    clicks = [c[2] for c in fake.calls if c[0] == "click"]
+    assert "@e30" in clicks and run["status"] == "completed" and fake.filled == "What is AAIF?"
+
+
+def test_dom_label_click_matches_menu_items_that_start_with_an_icon_ligature():
+    """Real menu items read "more_horiz\\nMore tools\\nkeyboard_arrow_right" in innerText."""
+    seen = []
+    b = dr.OrcaBrowser(lambda a, **k: seen.append(a) or json.dumps({"ok": True, "result": {"result": True}}), page=PAGE)
+    b.click_by_name([r"^More tools"])
+    js = seen[0][seen[0].index("--expression") + 1]
+    assert "split('\\n')" in js
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_dom_label_click_runs_against_a_ligature_item(tmp_path):
+    seen = []
+    b = dr.OrcaBrowser(lambda a, **k: seen.append(a) or json.dumps({"ok": True, "result": {"result": True}}), page=PAGE)
+    b.click_by_name([r"^More tools"])
+    js = seen[0][seen[0].index("--expression") + 1]
+    harness = ("var clicked=null;var item={disabled:false,innerText:'more_horiz\\nMore tools\\nkeyboard_arrow_right',"
+               "getAttribute:function(){return null;},click:function(){clicked='more';}};"
+               "var document={querySelectorAll:function(){return [item];}};"
+               "var r=" + js + ";console.log(r+':'+clicked);")
+    f = tmp_path / "h.js"
+    f.write_text(harness)
+    out = subprocess.run(["node", str(f)], capture_output=True, text=True, check=True).stdout.strip()
+    assert out == "true:more"
+
+
+def test_stub_report_detection():
+    assert dr.is_stub_report("progress_activityStarting research...")
+    assert dr.is_stub_report("Starting research...") and dr.is_stub_report("") and dr.is_stub_report(None)
+    assert not dr.is_stub_report(SMALL_REPORT)
+    assert not dr.is_stub_report("# Title\n\nA finding. [a](https://example.org/a)")
+
+
+def _done_engine(reports):
+    """Engine on the finished-conversation snapshot whose report panel yields `reports` in turn."""
+    class Done(FakeOrca):
+        def _snapshot(self):
+            return snap("agent_done")
+    fake = Done(first="running")
+    orig = fake.__call__
+    queue = list(reports)
+
+    def call(args):
+        if args[0] == "eval" and "side-panel-deep-research-content" in args[args.index("--expression") + 1]:
+            md = queue.pop(0) if len(queue) > 1 else queue[0]
+            return json.dumps({"ok": True, "result": {"result": json.dumps({"markdown": md})}})
+        return orig(args)
+    clk = Clock()
+    eng = dr.GeminiWebEngine(CFG, runner=call, sleep=clk.sleep, clock=clk.now)
+    eng.browser.page = PAGE
+    return eng
+
+
+def test_docs_button_before_the_report_exists_is_not_completion():
+    """2026-12-19: the Docs toolbar showed with the panel still on 'Starting research...'."""
+    eng = _done_engine(["progress_activityStarting research..."])
+    assert eng.poll("abc123def")["state"] == "in_progress"
+    eng = _done_engine(["progress_activityStarting research...", SMALL_REPORT])
+    assert eng.poll("abc123def")["state"] == "in_progress"
+    assert eng.poll("abc123def")["state"] == "completed"
+
+
+def test_a_stub_report_is_recorded_as_failed_never_completed(tmp_path):
+    class Stub(dr.GeminiWebEngine):
+        def start(self, q):
+            return "abc123def"
+
+        def poll(self, ident):
+            return {"state": "completed", "markdown": "progress_activityStarting research...", "consulted": []}
+    clk = Clock()
+    eng = Stub(CFG, runner=FakeOrca(), sleep=clk.sleep, clock=clk.now)
+    run = dr.execute_run(eng, "q", CFG, tmp_path, sleep=clk.sleep, clock=clk.now, rng=lambda: 0.5)
+    assert run["status"] == "failed" and "stub" in run["error"]
+    assert not (tmp_path / run["run_id"] / "report.md").exists()
 
 
 # ---------------------------------------------------------------- claim topics
