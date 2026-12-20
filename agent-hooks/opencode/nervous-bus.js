@@ -17,6 +17,8 @@ export const NervousBus = async ({ $, directory }) => {
   const nervous = process.env.NERVOUS_BIN || "nervous";
   const cwd = directory || process.cwd();
   const commands = new Map();
+  // The plugin never blocks opencode past this; tests on a loaded box raise it.
+  const timeout = Number(process.env.NERVOUS_BUS_SPAWN_TIMEOUT_MS) || 5000;
 
   // `$` is the Bun shell opencode hands to the plugin factory. It is not a
   // module global, so publish() closes over the factory argument.
@@ -26,7 +28,7 @@ export const NervousBus = async ({ $, directory }) => {
       if (typeof $ === "function") {
         await $`${nervous} publish ${channel} ${body}`.quiet().nothrow();
       } else {
-        spawnSync(nervous, ["publish", channel, body], { stdio: "ignore", timeout: 5000 });
+        spawnSync(nervous, ["publish", channel, body], { stdio: "ignore", timeout });
       }
     } catch (_) {
       // best effort
@@ -38,7 +40,7 @@ export const NervousBus = async ({ $, directory }) => {
       const p = spawnSync(argshape, ["hook", kind], {
         input: JSON.stringify(ev),
         encoding: "utf8",
-        timeout: 5000,
+        timeout,
         windowsHide: true,
       });
       if (p.status !== 0 || !p.stdout || !p.stdout.trim()) return null;

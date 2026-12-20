@@ -119,12 +119,18 @@ def test_hook_hands_back_earlier_scan_output_and_spawns_the_next(tmp_path):
 
 
 def test_hook_is_fast_on_a_slow_scan(tmp_path):
-    import time
+    """The scan is spawned and left running: the hook never touches the handle it gets back."""
     import live_hook
-    t0 = time.perf_counter()
-    live_hook.context_for({"tool_name": "Agent", "session_id": "s"},
-                          spawn=lambda *a, **k: time.sleep(0), pending=tmp_path)
-    assert time.perf_counter() - t0 < 1.0
+
+    class _Scan:
+        def __getattr__(self, name):
+            raise AssertionError(f"the hook waited on the scan: {name}")
+
+    spawned = []
+    out = live_hook.context_for({"tool_name": "Agent", "session_id": "s"},
+                                spawn=lambda *a, **k: spawned.append(a) or _Scan(), pending=tmp_path)
+    assert out == "" and len(spawned) == 1
+
 
 
 def test_unchanged_runs_are_not_rescanned(tmp_path, capsys, monkeypatch):

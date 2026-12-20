@@ -48,7 +48,7 @@ console.log(JSON.stringify({ command: out.args.command, calls }));
 
 
 def _stub(path: Path, body: str):
-    path.write_text("#!/usr/bin/env python3\nimport json, os, sys\n" + body)
+    path.write_text(f"#!{sys.executable} -S\nimport json, os, sys\n" + body)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
@@ -72,9 +72,10 @@ open({str(log)!r}, "a").write(json.dumps({{"kind": "publish", "argv": sys.argv[1
 
 def _run(stubs, mode):
     d, log = stubs
-    env = {"PATH": f"{d}:/usr/bin:/bin", "ARGSHAPE_BIN": str(d / "argshape"), "NERVOUS_BIN": str(d / "nervous")}
+    env = {"PATH": f"{d}:/usr/bin:/bin", "ARGSHAPE_BIN": str(d / "argshape"), "NERVOUS_BIN": str(d / "nervous"),
+           "NERVOUS_BUS_SPAWN_TIMEOUT_MS": "120000"}
     p = subprocess.run([NODE, str(d / "driver.mjs"), (d / "plugin.mjs").as_uri(), mode], capture_output=True, text=True,
-                       env=env, timeout=30)
+                       env=env, timeout=120)
     assert p.returncode == 0, p.stderr
     rows = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
     return json.loads(p.stdout), rows
@@ -116,7 +117,7 @@ def test_missing_binaries_never_throw(tmp_path):
     shutil.copyfile(PLUGIN, tmp_path / "plugin.mjs")
     env = {"PATH": "/usr/bin:/bin", "ARGSHAPE_BIN": "/nonexistent/a", "NERVOUS_BIN": "/nonexistent/n"}
     p = subprocess.run([NODE, str(tmp_path / "driver.mjs"), (tmp_path / "plugin.mjs").as_uri(), "nodollar"],
-                       capture_output=True, text=True, env=env, timeout=30)
+                       capture_output=True, text=True, env=env, timeout=120)
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout)["command"] == "ls --badflag"
 

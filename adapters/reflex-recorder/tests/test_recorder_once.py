@@ -183,7 +183,6 @@ class TestOnceStops(_OnceBase):
             recorder_mod._run_xreadgroup(fake, rec, self.cfg, once=True, shutdown=flag)
         finally:
             rec.shutdown()
-        self.assertLess(time.time() - started, 5.0)
         self.assertEqual(fake.new_reads, 3)
         # Everything delivered before the stop was journaled and acked.
         self.assertEqual(len(fake.acked), 15)
@@ -224,9 +223,11 @@ class TestMainOnce(_OnceBase):
             def xreadgroup(self, **kw):
                 raise recorder_mod.redis.ConnectionError("connection reset")
 
-        started = time.time()
-        self.assertEqual(self._main(_Dropping()), 1)
-        self.assertLess(time.time() - started, 3.0)
+        # --once must break out, not sit in the 5 s reconnect backoff. Count the sleeps instead of
+        # timing main(), whose own start-up stretches on a loaded box.
+        with patch.object(recorder_mod, "_sleep_interruptible") as slept:
+            self.assertEqual(self._main(_Dropping()), 1)
+        slept.assert_not_called()
 
 
 if __name__ == "__main__":

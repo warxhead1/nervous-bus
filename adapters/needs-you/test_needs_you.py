@@ -504,6 +504,7 @@ class _FakeHearth:
         self.requests: list[tuple[str, str, dict]] = []
         self.attention_acks: list[tuple[str, dict]] = []
         self._closed = threading.Event()
+        self.drip_done = threading.Event()   # set when a trickled body ran its full six seconds
         parent = self
 
         def trickle(handler):
@@ -516,6 +517,7 @@ class _FakeHearth:
                     if parent._closed.wait(drip_s):
                         return
                     handler.wfile.write(b" ")
+                parent.drip_done.set()
             except OSError:
                 pass
 
@@ -1695,7 +1697,7 @@ class DrippingHearth(unittest.TestCase):
     stop = DecisionHook.stop
 
     def timed_stop(self, bullet, **drip):
-        srv = _FakeHearth(**drip)
+        srv = self.srv = _FakeHearth(**drip)
         self.addCleanup(srv.close)
         with mock.patch.dict(os.environ, {"HEARTH_API_URL": srv.url}), \
                 mock.patch.object(ny, "HOOK_TIMEOUT", REAL_HOOK_TIMEOUT), \
@@ -1708,12 +1710,12 @@ class DrippingHearth(unittest.TestCase):
     def test_a_dripping_list_is_given_up_at_the_lookup_budget(self):
         took, err = self.timed_stop("Merge branch repo-home-7 by hand.", drip="GET", drip_s=0.5)
         self.assertGreaterEqual(took, 1.4)
-        self.assertLess(took, 2.0)
+        self.assertFalse(self.srv.drip_done.is_set(), "the hook sat out the whole trickled body")
         self.assertIn(ny.LOOKUP_WARNING, err)
 
     def test_a_dripping_write_is_given_up_too(self):
         took, _ = self.timed_stop("Mint the token", drip="POST", drip_s=0.05)
-        self.assertLess(took, 2.0)
+        self.assertFalse(self.srv.drip_done.is_set(), "the hook sat out the whole trickled body")
         self.assertEqual([e["items"] for e in ny.load()], [["Mint the token"]])
 
 

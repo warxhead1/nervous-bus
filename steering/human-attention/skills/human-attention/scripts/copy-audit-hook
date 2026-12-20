@@ -25,6 +25,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from steering_hits import log_hit  # the plugin's own writer, next to this file
 
+# A git call past this is abandoned and the file is judged without its before-text. Tests raise it.
+GIT_TIMEOUT_S = float(os.environ.get("COPY_AUDIT_GIT_TIMEOUT_S") or 3)
 UI = {".html", ".htm", ".vue", ".svelte", ".jsx", ".tsx"}
 
 
@@ -73,12 +75,12 @@ def before_text(ev, path, now):
         return src
     try:
         top = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=3)
+                             capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
         if top.returncode:
             return ""
         rel = path.resolve().relative_to(Path(top.stdout.strip()).resolve())
         show = subprocess.run(["git", "-C", top.stdout.strip(), "show", f"HEAD:{rel}"],
-                              capture_output=True, text=True, timeout=3)
+                              capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
         return show.stdout if show.returncode == 0 else ""
     except Exception:
         return None

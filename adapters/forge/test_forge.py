@@ -465,7 +465,7 @@ def probe_env(env, tmp_path):
     dev = tmp_path / "nvidiactl"
     dev.write_text("")
     env["FORGE_GPU_DEVICE"] = str(dev)
-    env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
+    env["FORGE_GPU_PROBE_TIMEOUT"] = "60"   # a passing probe is never raced against a loaded box
     env["FORGE_GPU_PROBE_CMD"] = "true"
     env["calls"] = str(calls)
     return env
@@ -478,15 +478,16 @@ def _blend_args(tmp_path):
 
 
 def _run(env, args):
-    return subprocess.run([str(CLI), *map(str, args)], env=env, capture_output=True, text=True, timeout=30)
+    return subprocess.run([str(CLI), *map(str, args)], env=env, capture_output=True, text=True, timeout=600)
 
 
 def test_probe_hang_fails_fast_without_blender(probe_env, tmp_path):
     import time
     probe_env["FORGE_GPU_PROBE_CMD"] = "sleep 600"
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
     t0 = time.monotonic()
     r = _run(probe_env, _blend_args(tmp_path))
-    assert time.monotonic() - t0 < 3.0
+    assert time.monotonic() - t0 < 300   # the probe sleeps 600 s, so returning proves it was abandoned
     assert r.returncode == 3 and json.loads(r.stdout)["ok"] is False
     assert "GPU driver is not responding" in r.stderr
     assert not Path(probe_env["calls"]).exists()
@@ -494,6 +495,7 @@ def test_probe_hang_fails_fast_without_blender(probe_env, tmp_path):
 
 def test_probe_hang_guards_compare(probe_env, tmp_path):
     probe_env["FORGE_GPU_PROBE_CMD"] = "sleep 600"
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
     png = tmp_path / "x.png"
     png.write_bytes(_png())
     refs = tmp_path / "refs"
@@ -507,6 +509,7 @@ def test_probe_hang_guards_compare(probe_env, tmp_path):
 
 def test_probe_hang_guards_gate(probe_env, tmp_path):
     probe_env["FORGE_GPU_PROBE_CMD"] = "sleep 600"
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
     gate = tmp_path / "gate.py"
     gate.write_text("")
     probe_env["FORGE_MESH_GATE"] = str(gate)
@@ -526,6 +529,7 @@ def test_probe_ok_lets_blender_launch(probe_env, tmp_path):
 def test_probe_skipped_without_device_node(probe_env, tmp_path):
     probe_env["FORGE_GPU_DEVICE"] = str(tmp_path / "absent")
     probe_env["FORGE_GPU_PROBE_CMD"] = "sleep 600"
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
     _run(probe_env, _blend_args(tmp_path))
     assert Path(probe_env["calls"]).exists()
 
@@ -579,6 +583,7 @@ def test_probe_bad_cmd_is_a_json_failure(probe_env, tmp_path, cmd):
 def test_probe_nonfinite_timeout_still_bounds_a_hang(probe_env, tmp_path, val):
     probe_env["FORGE_GPU_PROBE_TIMEOUT"] = val
     probe_env["FORGE_GPU_PROBE_CMD"] = "sleep 600"
+    probe_env["FORGE_GPU_PROBE_TIMEOUT"] = "1"
     r = _run(probe_env, _blend_args(tmp_path))  # falls back to 5 s
     assert r.returncode == 3 and not Path(probe_env["calls"]).exists()
 

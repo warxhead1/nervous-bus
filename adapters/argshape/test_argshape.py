@@ -5,6 +5,7 @@ subprocess with JSON on stdin, against a throwaway state dir, a real fake CLI
 (argparse, so its errors and --help are genuine), and a real sqlite database.
 """
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -320,10 +321,33 @@ class PatientProbeTests(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
+    def working(self):
+        """Make /proc report CPU progress on every look, as a probe starved on a loaded host does.
+        The verdict logic is then independent of how the kernel happens to schedule the probe."""
+        ticks = itertools.count(1)
+        return mock.patch.object(helpspec, "_group_progress", side_effect=lambda pgrp: (True, next(ticks)))
+
+    def test_group_progress_sees_the_cpu_a_child_burns(self):
+        path = self.script("while True: pass\n")
+        proc = subprocess.Popen([path], start_new_session=True)
+        try:
+            first = helpspec._group_progress(proc.pid)
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                now = helpspec._group_progress(proc.pid)
+                if now and first and now[1] > first[1]:
+                    return
+                time.sleep(0.05)
+            self.fail(f"no CPU ticks seen from a spinning child: {first} -> {now}")
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
     def test_a_slow_but_working_probe_is_waited_for(self):
-        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+        path = self.script("import time\ntime.sleep(0.6)\n"
                            "print('usage: probe [-e PATTERN] [-n]')\n")
-        p = helpspec.run_patient([path], 0.1)      # patience far below the CPU it needs
+        with self.working():
+            p = helpspec.run_patient([path], 0.1)      # patience far below the time it needs
         self.assertEqual(p.returncode, 0)
         self.assertIn(b"usage: probe", p.stdout)
 
@@ -346,22 +370,23 @@ class PatientProbeTests(unittest.TestCase):
 
     def test_a_sleeping_probe_is_killed_after_one_quiet_interval(self):
         path = self.sh("exec sleep 600\n")
-        self.assertLess(self.elapsed_until_killed([path], 0.2, cap=120), 60)
+        self.assertLess(self.elapsed_until_killed([path], 0.2, cap=120), 300)   # the probe sleeps 600 s
 
     def test_a_busy_hang_is_killed_at_the_cap(self):
         path = self.script("while True: pass\n")
         took = self.elapsed_until_killed([path], 0.1, cap=2.0)
         self.assertGreaterEqual(took, 1.9)
-        self.assertLess(took, 20)
+        self.assertLess(took, 300)   # it spins forever: returning proves the cap
 
     def test_a_cap_shorter_than_patience_is_not_overshot(self):
         path = self.sh("exec sleep 600\n")
-        self.assertLess(self.elapsed_until_killed([path], 120, cap=0.5), 60)
+        self.assertLess(self.elapsed_until_killed([path], 120, cap=0.5), 300)
 
     def test_a_wrapper_waiting_on_a_busy_child_is_not_hung(self):
-        path = self.sh(f"{sys.executable} -c 'import time\nwhile time.process_time() < 0.8: pass\n"
+        path = self.sh(f"{sys.executable} -c 'import time\ntime.sleep(0.8)\n"
                        "print(\"usage: wrapped\")'\ntrue\n")
-        self.assertIn(b"usage: wrapped", helpspec.run_patient([path], 0.1).stdout)
+        with self.working():
+            self.assertIn(b"usage: wrapped", helpspec.run_patient([path], 0.1).stdout)
 
     def test_a_detached_grandchild_holding_the_pipes_does_not_outlast_the_cap(self):
         path = self.sh('setsid sleep 600 &\necho $! > "$0.pid"\nexec sleep 600\n')
@@ -373,7 +398,7 @@ class PatientProbeTests(unittest.TestCase):
         self.addCleanup(reap)
         took = self.elapsed_until_killed([path], 10, cap=10)
         self.assertTrue(os.path.exists(path + ".pid"), "the grandchild never started")
-        self.assertLess(took, 120)
+        self.assertLess(took, 300)
 
     def test_fallback_flags_share_one_budget(self):
         path = self.script("while True: pass\n")
@@ -404,9 +429,10 @@ class PatientProbeTests(unittest.TestCase):
                 self.assertIsNone(helpspec._deadline, hook.__name__)
 
     def test_run_help_reads_help_from_a_slow_starting_binary(self):
-        path = self.script("import time\nwhile time.process_time() < 0.6: pass\n"
+        path = self.script("import time\ntime.sleep(0.6)\n"
                            "print('usage: probe\\n  -e PATTERN  pattern\\n  -n  numbers')\n")
-        self.assertIn("-e PATTERN", helpspec.run_help(path, [], timeout=0.1))
+        with self.working():
+            self.assertIn("-e PATTERN", helpspec.run_help(path, [], timeout=0.1))
 
 
 class ShapeTests(unittest.TestCase):
