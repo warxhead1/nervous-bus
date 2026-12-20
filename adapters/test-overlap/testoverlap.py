@@ -34,9 +34,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -174,7 +176,35 @@ def locate_def(files: list[Path], pattern: str, root: Path) -> tuple[str, int] |
     return None
 
 
-def cover_go(root: Path, selectors: list[str], work: Path, test_filter: str | None) -> dict:
+STRAY_LOCK = threading.Lock()
+
+
+def run_each(items: list, fn, work: Path, jobs: int) -> list:
+    """Run fn(item, slot_dir) for each item, `jobs` at a time. Each worker owns one slot dir, so
+    profiles from concurrent tests never mix. Per-test seconds grow with load when jobs > 1."""
+    jobs = max(1, jobs)
+    slots = [work / f"slot{i}" for i in range(jobs)]
+    free = list(slots)
+    lock = threading.Lock()
+
+    def one(item):
+        with lock:
+            slot = free.pop()
+        try:
+            shutil.rmtree(slot, ignore_errors=True)
+            slot.mkdir(parents=True)
+            return fn(item, slot)
+        finally:
+            with lock:
+                free.append(slot)
+
+    if jobs == 1:
+        return [one(i) for i in items]
+    with ThreadPoolExecutor(jobs) as ex:
+        return list(ex.map(one, items))
+
+
+def cover_go(root: Path, selectors: list[str], work: Path, test_filter: str | None, jobs: int = 1) -> dict:
     module = go_module(root)
     pkgs = run(["go", "list", "-f", "{{.ImportPath}} {{.Dir}} {{len .TestGoFiles}} {{len .XTestGoFiles}}",
                 *(selectors or ["./..."])], cwd=root, check=True).stdout.split("\n")
@@ -194,17 +224,13 @@ def cover_go(root: Path, selectors: list[str], work: Path, test_filter: str | No
         names = [n for n in run([str(binp), "-test.list", ".*"], cwd=d).stdout.split()
                  if re.match(r"^(Test|Example|Fuzz)", n)]
         test_files = sorted(Path(d).glob("*_test.go"))
-        for name in names:
-            tid = f"{rel_pkg}::{name}"
-            if test_filter and not fnmatch.fnmatch(tid, test_filter):
-                continue
-            prof = work / "prof.out"
-            if prof.exists():
-                prof.unlink()
+        todo = [n for n in names if not (test_filter and not fnmatch.fnmatch(f"{rel_pkg}::{n}", test_filter))]
+
+        def one(name, slot, binp=binp, d=d, test_files=test_files, rel_pkg=rel_pkg):
+            prof = slot / "prof.out"
             # A test that builds and execs a binary: GOFLAGS=-cover instruments that build and
             # GOCOVERDIR collects its counters, so the child's coverage counts for this test.
-            cdir = work / "child"
-            shutil.rmtree(cdir, ignore_errors=True)
+            cdir = slot / "child"
             cdir.mkdir()
             env = dict(os.environ, GOCOVERDIR=str(cdir),
                        GOFLAGS=(os.environ.get("GOFLAGS", "") + " -cover -covermode=set").strip())
@@ -214,13 +240,15 @@ def cover_go(root: Path, selectors: list[str], work: Path, test_filter: str | No
             secs = time.monotonic() - t0
             units = parse_go_profile(prof.read_text(), module, keep) if prof.exists() else set()
             if any(cdir.iterdir()):
-                cp = work / "child.out"
+                cp = slot / "child.out"
                 c = run(["go", "tool", "covdata", "textfmt", f"-i={cdir}", f"-o={cp}"], cwd=root)
                 if c.returncode == 0 and cp.exists():
                     units |= parse_go_profile(cp.read_text(), module, keep)
             loc = locate_def(test_files, rf"^func {re.escape(name)}\(", root)
-            tests[tid] = {"seconds": round(secs, 4), "status": "pass" if r.returncode == 0 else "fail",
-                          "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None}
+            return f"{rel_pkg}::{name}", {"seconds": round(secs, 4), "status": "pass" if r.returncode == 0 else "fail",
+                                          "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None}
+
+        tests.update(run_each(todo, one, work, jobs))
         log(f"go {rel_pkg}: {len(names)} tests")
     return {"lang": "go", "unit": "block", "tests": tests}
 
@@ -293,7 +321,7 @@ def cargo_run_env(msg: dict) -> dict:
     return env
 
 
-def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | None) -> dict:
+def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | None, jobs: int = 1) -> dict:
     """Instrumented build in its own target and build dir, so the cargo pool shim passes through."""
     tgt = work / "target"
     env = dict(os.environ, CARGO_TARGET_DIR=str(tgt), CARGO_BUILD_BUILD_DIR=str(tgt / "build"),
@@ -323,18 +351,26 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
         env_t = dict(env, **renv)
         listing = run([exe, "--list", "--format", "terse"], cwd=pkgdir, env=env_t).stdout
         names = [l[:-len(": test")] for l in listing.splitlines() if l.endswith(": test")]
-        crate = pkgdir.name
-        for name in names:
-            tid = f"{crate}/{kind}:{tname}::{name}"
-            if test_filter and not fnmatch.fnmatch(tid, test_filter):
-                continue
-            pdir = work / "prof"
-            shutil.rmtree(pdir, ignore_errors=True)
-            pdir.mkdir()
+        crate = renv["CARGO_PKG_NAME"]
+        todo = [n for n in names if not (test_filter and not fnmatch.fnmatch(f"{crate}/{kind}:{tname}::{n}", test_filter))]
+
+        rs_files = sorted(pkgdir.rglob("*.rs"))
+
+        def one(name, pdir, exe=exe, pkgdir=pkgdir, env_t=env_t, renv=renv, rs_files=rs_files,
+                tid0=f"{crate}/{kind}:{tname}::"):
             tenv = dict(env_t, LLVM_PROFILE_FILE=str(pdir / "t-%p-%m.profraw"))
             t0 = time.monotonic()
             r = run([exe, "--exact", name, "--test-threads", "1", "-q"], cwd=pkgdir, env=tenv, timeout=900)
             secs = time.monotonic() - t0
+            # A child run with a cleared env writes default_*.profraw into its cwd. Take it out of
+            # the checkout. Serially it is this test's; in parallel no test can claim it.
+            with STRAY_LOCK:
+                for sp in {p for d in (pkgdir, root) for p in d.glob("default_*.profraw")}:
+                    if jobs == 1:
+                        shutil.move(str(sp), pdir / sp.name)
+                    else:
+                        (work / "stray").mkdir(exist_ok=True)
+                        shutil.move(str(sp), work / "stray" / f"{time.monotonic_ns()}-{sp.name}")
             raws = list(pdir.glob("*.profraw"))
             units = set()
             if raws:
@@ -346,10 +382,12 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
                           "-ignore-filename-regex", r"(\.cargo/registry|/rustc/|\.rustup/)"])
                 units = parse_lcov(lc.stdout, root, lambda rel, ln: not keep(rel, ln))
             leaf = name.split("::")[-1]
-            loc = locate_def(sorted(pkgdir.rglob("*.rs")), rf"\bfn {re.escape(leaf)}\s*[<(]", root)
-            tests[tid] = {"seconds": round(secs, 4), "status": "pass" if r.returncode == 0 else "fail",
-                          "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None,
-                          "pkg": renv["CARGO_PKG_NAME"], "name": name}
+            loc = locate_def(rs_files, rf"\bfn {re.escape(leaf)}\s*[<(]", root)
+            return tid0 + name, {"seconds": round(secs, 4), "status": "pass" if r.returncode == 0 else "fail",
+                                 "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None,
+                                 "pkg": renv["CARGO_PKG_NAME"], "name": name}
+
+        tests.update(run_each(todo, one, work, jobs))
         log(f"rust {crate}/{tname}: {len(names)} tests")
     return {"lang": "rust", "unit": "line", "tests": tests}
 
@@ -739,7 +777,8 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
                 return set(tests), "build_error"
         return failed, "ok"
     if lang == "python":
-        out = cwd / ".test-overlap-outcomes.jsonl"
+        # Outside the checkout, and one file per run so a crashed run's lines are never read.
+        out = Path(state.get("_dir") or cwd) / f"outcomes-{os.getpid()}-{time.monotonic_ns()}.jsonl"
         root = Path(state["root"])
         redirect = {}
         for rel in state["files"]:
@@ -765,7 +804,8 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
         names = sorted({meta.get(t, {}).get("name") or t.split("::", 1)[1] for t in tests})
         crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
         env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
-        args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []), "--", "--exact", *names]
+        args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []),
+                *rust_targets(tests), "--", "--exact", *names]
         r = run(args, cwd=cwd, env=env, timeout=state["timeout"])
         if "error[E" in r.stderr or ("could not compile" in r.stderr):
             return set(tests), "build_error"
@@ -775,9 +815,25 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
     raise RuntimeError(f"mutate does not support {lang}")
 
 
+def rust_targets(tests) -> list[str]:
+    """Cargo target flags for the test binaries that hold these ids (`pkg/kind:target::name`), so a
+    mutant builds and runs only those. Unknown id shapes fall back to every target."""
+    flags = set()
+    for t in tests:
+        m = re.match(r"^[^/]+/(\w+):([^:]+)::", t)
+        if not m:
+            return []
+        kind, name = m.groups()
+        flags.add(("--lib",) if kind == "lib" else (f"--{kind}", name) if kind in ("bin", "test", "bench", "example") else ())
+    if () in flags:
+        return []
+    return [a for f in sorted(flags) for a in f]
+
+
 def killrun(state_path: Path) -> int:
     """The --test-command ub-gate's mutator runs in each worker. Records which tests kill the mutant."""
     state = json.loads(state_path.read_text())
+    state["_dir"] = str(state_path.parent)
     cwd = Path.cwd()
     root = Path(state["root"])
     cov = json.loads(Path(state["cov"]).read_text())
@@ -903,9 +959,9 @@ def do_cover(a) -> dict:
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     if lang == "go":
-        cov = cover_go(root, a.selectors, work, a.filter)
+        cov = cover_go(root, a.selectors, work, a.filter, a.jobs)
     elif lang == "rust":
-        cov = cover_rust(root, a.selectors, work, a.filter)
+        cov = cover_rust(root, a.selectors, work, a.filter, a.jobs)
     elif lang == "python":
         cov = cover_python(root, a.selectors, work, a.filter, a.python)
     elif lang == "lcov":
@@ -986,6 +1042,8 @@ def main(argv=None) -> int:
         p.add_argument("--work", help="scratch dir for binaries and profiles (default: a new temp dir)")
         p.add_argument("--filter", help="only tests whose id matches this glob (python: a -k expression)")
         p.add_argument("--python", default="python3")
+        p.add_argument("--jobs", type=int, default=1,
+                       help="Go and Rust: tests run at once, each in its own process (seconds then grow with load)")
         p.add_argument("--list-cmd")
         p.add_argument("--run-cmd")
         p.add_argument("selectors", nargs="*", help="go packages, cargo packages, or pytest paths")
