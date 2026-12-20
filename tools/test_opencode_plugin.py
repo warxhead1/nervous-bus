@@ -48,7 +48,9 @@ console.log(JSON.stringify({ command: out.args.command, calls }));
 
 
 def _stub(path: Path, body: str):
-    path.write_text("#!/usr/bin/env python3\nimport json, os, sys\n" + body)
+    # -S skips site-packages: the plugin kills a stub that has not answered in 5 s, and a loaded box
+    # (parallel gate) stretched the full interpreter start past that.
+    path.write_text(f"#!{sys.executable} -S\nimport json, os, sys\n" + body)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
