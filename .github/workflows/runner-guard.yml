@@ -10,9 +10,28 @@ permissions:
   contents: read
 
 jobs:
-  runner-guard:
-    # A fork's pull request never runs on our own machine. tools/check_self_hosted_guard.py enforces this.
+  receipt:
+    # Skips the jobs below when a local gate receipt covers this exact tree. See gate-receipt in nervous-bus.
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, nervous-bus]
+    timeout-minutes: 2
+    outputs:
+      skip: ${{ steps.r.outputs.skip }}
+    steps:
+      - id: r
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -x "$HOME/.local/bin/gate-receipt" ]; then
+            "$HOME/.local/bin/gate-receipt" ci --suite gate
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  runner-guard:
+    needs: receipt
+    # A fork's pull request never runs on our own machine. tools/check_self_hosted_guard.py enforces this.
+    if: needs.receipt.outputs.skip != 'true' && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, nervous-bus]
     steps:
       - uses: actions/checkout@v7
