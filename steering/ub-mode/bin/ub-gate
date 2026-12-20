@@ -245,9 +245,22 @@ def capped_argv(argv: list[str]) -> list[str]:
             "-p", f"MemoryMax={cap}", *SCOPE_PROPS, "--", *argv]
 
 
-def run_offline(argv: list[str]) -> int:
-    env = dict(os.environ, **OFFLINE_ENV)
-    return subprocess.run(capped_argv(offline_argv(argv)), env=env).returncode
+def offline_env(namespaced: bool) -> dict:
+    """The no-network settings. CARGO_NET_OFFLINE is kept only when no network namespace
+    blocks the network: build scripts such as ort-sys read it and refuse their cached
+    ONNX Runtime, and it also changes build-script fingerprints."""
+    env = dict(OFFLINE_ENV)
+    if namespaced:
+        env.pop("CARGO_NET_OFFLINE")
+    return env
+
+
+def run_offline(argv: list[str], redirect_hook: str | None = None) -> int:
+    wrapped = offline_argv(argv)
+    env = dict(os.environ, **offline_env(wrapped is not argv))
+    if redirect_hook:
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (redirect_hook, env.get("PYTHONPATH", "")) if p)
+    return subprocess.run(capped_argv(wrapped), env=env).returncode
 
 
 def need_install():
@@ -258,7 +271,8 @@ def need_install():
 
 def cmd_tool(name: str, args: list[str]) -> int:
     need_install()
-    return run_offline([str(vpy()), "-I", "-m", name, *args])
+    hook = str(HERE / "pyredirect") if name == "mutator" else None
+    return run_offline([str(vpy()), "-I", "-m", name, *args], redirect_hook=hook)
 
 
 def cmd_dry(args: list[str]) -> int:

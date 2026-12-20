@@ -306,3 +306,35 @@ def test_no_scope_at_all_still_runs_uncapped(monkeypatch, capsys):
     monkeypatch.setattr(g, "scope_works", lambda cap="8G": False)
     assert g.capped_argv(["true"]) == ["true"]
     assert "without the memory cap" in capsys.readouterr().err
+
+
+def test_cargo_stays_offline_only_when_no_namespace_blocks_the_network(monkeypatch):
+    g = load_gate()
+    assert "CARGO_NET_OFFLINE" not in g.offline_env(True)
+    assert g.offline_env(True)["GOPROXY"] == "off"
+    assert g.offline_env(False)["CARGO_NET_OFFLINE"] == "true"
+    seen = {}
+
+    class Done:
+        returncode = 0
+    monkeypatch.setattr(g, "capped_argv", lambda argv: argv)
+    monkeypatch.setattr(g, "offline_argv", lambda argv: ["unshare", *argv])
+    monkeypatch.setattr(g.subprocess, "run", lambda argv, env=None, **kw: seen.update(env=env) or Done())
+    monkeypatch.delenv("CARGO_NET_OFFLINE", raising=False)
+    g.run_offline(["cargo", "test"])
+    assert "CARGO_NET_OFFLINE" not in seen["env"]
+
+
+@needs_tools
+def test_python_mutant_is_killed_when_tests_import_from_the_resolved_real_tree(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    (tmp_path / "absv.py").write_text("def absv(x):\n    if x < 0:\n        return -x\n    return x\n")
+    (tmp_path / "test_absv.py").write_text(
+        "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent))\n"
+        "import absv\n\ndef test_neg():\n    assert absv.absv(-5) == 5\n\ndef test_pos():\n    assert absv.absv(4) == 4\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    run = gate("mutate", "--no-coverage", "absv.py", cwd=tmp_path, env={"UB_GATE_MEMORY_MAX": "off"})
+    assert "KILLED    absv.py:3" in run.stdout, run.stdout + run.stderr
