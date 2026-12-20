@@ -165,6 +165,11 @@ class FoldTest(unittest.TestCase):
         f = to.fold_mutation(cov, rep, [mut], 10)
         self.assertEqual([t["test"] for t in f["confirmed"]["tests"]], ["b"])
         self.assertEqual(f["incidental_coverage_candidates"], 1)
+        self.assertEqual(f["confirmed"]["by_target"]["m.go"]["confirmed"], 1)
+        # c's target is o.go. Its zero unique kills in m.go's run say nothing about o.go.
+        other = {"files": ["o.go"], "unique_killers": {}, "tests_killing": 1, "zero_unique_kill_tests": ["d"]}
+        f = to.fold_mutation(cov, rep, [mut, other], 10)
+        self.assertNotIn("c", [t["test"] for t in f["confirmed"]["tests"]])
         # The same run with no kills at all is no evidence, so nothing is confirmed.
         dead = dict(mut, unique_killers={}, tests_killing=0, zero_unique_kill_tests=["a", "b", "c"])
         f = to.fold_mutation(cov, rep, [dead], 10)

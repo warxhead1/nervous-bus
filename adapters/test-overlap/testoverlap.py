@@ -569,15 +569,13 @@ def merge_covs(covs: list[dict]) -> dict:
 def fold_mutation(cov: dict, rep: dict, reports: list[dict], top: int) -> dict:
     """Confirm coverage candidates with kill matrices: a test is confirmed when, in every mutated
     region it covers, it kills no mutant that no other test kills."""
-    unique, covering, removable, mutated = set(), set(), set(), set()
+    unique, removable = set(), set()
     # A run where no test killed any mutant proves nothing (often a broken redirect or harness).
     # Folding it would confirm every candidate, so it is skipped and named.
     skipped = [r.get("files", []) for r in reports if not r.get("tests_killing")]
     reports = [r for r in reports if r.get("tests_killing")]
     for r in reports:
-        mutated |= set(r.get("files", []))
         unique |= set(r.get("unique_killers", {}))
-        covering |= set(r.get("zero_unique_kill_tests", [])) | set(r.get("unique_killers", {}))
         removable |= set(r.get("removable_set", {}).get("ids", []))
     greedy = set(rep["removable_set_ids"])
     secs = {t: float(v.get("seconds") or 0) for t, v in cov["tests"].items()}
@@ -598,15 +596,35 @@ def fold_mutation(cov: dict, rep: dict, reports: list[dict], top: int) -> dict:
                 c[f] += 1
         return max(c, key=c.get) if c else None
 
-    in_region = {t for t in greedy & covering if target(t) in mutated}
+    # A test is judged only by a report that mutated its own target file and saw it kill there.
+    # Kills it made in some other file's run say nothing about what its target's tests assert.
+    judged, covering, strength = {}, set(), {}
+    for r in reports:
+        files = set(r.get("files", []))
+        st = r.get("status", {})
+        for f in files:
+            strength[f] = {"mutants": r.get("mutants"), "killed": st.get("killed")}
+        cov_r = set(r.get("zero_unique_kill_tests", [])) | set(r.get("unique_killers", {}))
+        covering |= cov_r
+        for t in cov_r:
+            if t in cov["tests"] and target(t) in files:
+                judged[t] = target(t)
+    in_region = greedy & set(judged)
     incidental = (greedy & covering) - in_region
     confirmed = sorted(in_region - unique, key=lambda t: -secs[t])
     refuted = sorted(in_region & unique, key=lambda t: -secs[t])
+    by_target = {}
+    for t in confirmed:
+        b = by_target.setdefault(judged[t], dict(strength.get(judged[t], {}), confirmed=0, seconds=0.0))
+        b["confirmed"] += 1
+        b["seconds"] = round(b["seconds"] + secs[t], 2)
     return {
         "coverage_candidates_in_mutated_region": len(in_region),
         "incidental_coverage_candidates": len(incidental),
         "confirmed": {"count": len(confirmed), "seconds": round(sum(secs[t] for t in confirmed), 2),
-                      "tests": [{"test": t, "seconds": secs[t], "def": cov["tests"][t].get("def")} for t in confirmed[:top]]},
+                      "by_target": dict(sorted(by_target.items(), key=lambda kv: -kv[1]["seconds"])),
+                      "tests": [{"test": t, "seconds": secs[t], "def": cov["tests"][t].get("def"), "target": judged[t]}
+                                for t in confirmed[:top]]},
         "refuted": {"count": len(refuted), "tests": [{"test": t, "def": cov["tests"][t].get("def")} for t in refuted[:top]]},
         "precision": round(len(confirmed) / len(in_region), 3) if in_region else None,
         "mutation_only_removable": len(removable - greedy),
