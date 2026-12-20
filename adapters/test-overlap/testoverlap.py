@@ -820,17 +820,21 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
     if lang == "rust":
         meta = state.get("tests_meta", {})
         names = sorted({meta.get(t, {}).get("name") or t.split("::", 1)[1] for t in tests})
-        crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
-        env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
-        args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []),
-                *rust_targets(tests), "--", "--exact", *names]
-        r = run(args, cwd=cwd, env=env, timeout=state["timeout"])
+        args, env = rust_test_cmd(state, tests)
+        r = run([*args, "--", "--exact", *names], cwd=cwd, env=env, timeout=state["timeout"])
         if "error[E" in r.stderr or ("could not compile" in r.stderr):
             return set(tests), "build_error"
         bad = set(re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M))
         failed = {t for t in tests if (meta.get(t, {}).get("name") or t.split("::", 1)[1]) in bad}
         return failed, "ok"
     raise RuntimeError(f"mutate does not support {lang}")
+
+
+def rust_test_cmd(state: dict, tests) -> tuple[list[str], dict]:
+    meta = state.get("tests_meta", {})
+    crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
+    env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
+    return ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []), *rust_targets(tests)], env
 
 
 def rust_targets(tests) -> list[str]:
@@ -938,9 +942,22 @@ def mutate(root: Path, cov_path: Path, files: list[str], workers: int, timeout: 
              "target": str(work / "target")}
     sp = work / "state.json"
     sp.write_text(json.dumps(state))
+    if lang == "rust":
+        # Build once before the mutator starts. A cold build inside ub-gate's baseline run outlasts
+        # the baseline's own limit (hearth-api: 7.5 min), and the baseline then fails.
+        allc = sorted({t for rel in files for t in tests_covering(cov, rel, set(range(1, 100000)))})
+        state["tests_meta"] = {t: {"pkg": v.get("pkg"), "name": v.get("name")} for t, v in cov["tests"].items()}
+        args, env = rust_test_cmd(state, allc)
+        b = run([*args, "--no-run"], cwd=root, env=env)
+        del state["tests_meta"]
+        if b.returncode != 0:
+            return {"files": files, "mutants": 0, "error": "cargo test --no-run failed: " + b.stderr[-1500:]}
     cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} _killrun {shlex.quote(str(sp))}"
     args = ["ub-gate", "mutate", "--root", str(root), "--mutate-all", "--no-coverage", "--test-command", cmd,
-            "--timeout-factor", "30", "--max-workers", str(workers), "--mutation-warning", "100000",
+            # A Rust worker's first mutant rebuilds the workspace crates under the worker's own path,
+            # which takes minutes against a baseline of seconds. A mutant ub-gate times out leaves
+            # no row in the matrix, so the factor stays high.
+            "--timeout-factor", "200" if lang == "rust" else "30", "--max-workers", str(workers), "--mutation-warning", "100000",
             *(["--lines", lines] if lines else []), *files]
     log(" ".join(args))
     t0 = time.monotonic()
