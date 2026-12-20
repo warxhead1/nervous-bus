@@ -123,6 +123,8 @@ UI = {
     # 2026-12-19 agent layout: "Ask Gemini", renamed "What do you want to research?" once Deep research is on.
     "prompt": [("textbox", r"^Enter a prompt"), ("textbox", r"^Ask Gemini\b"),
                ("textbox", r"^What do you want to research"),
+               # the "Create images" page (seen 2026-12-20).
+               ("textbox", r"^Describe your image"),
                # Canvas renames the box; _clear_canvas turns Canvas off before anything else is done.
                ("textbox", r"^Let.s write or build together")],
     # Since 2026-11-29 the composer has a model picker. Deep research never produces a plan on the
@@ -1004,7 +1006,10 @@ class GeminiWebEngine(Engine):
         """Type the prompt, then pick the ratio (its button appears only once the box holds text).
         Returns the snapshot with the send button and records the image and reply counts before the send."""
         self._step = "fill"
-        self.browser.fill(find_ref(snap, "prompt"), prompt)
+        ref = find_ref(snap, "prompt")
+        if not ref:
+            raise DrError("the image prompt box is not on the page", EXIT_API)
+        self.browser.fill(ref, prompt)
         self._filled = True
         if aspect:
             self._step = "aspect"

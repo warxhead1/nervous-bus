@@ -1701,6 +1701,17 @@ def test_image_chip_matches_renamed_deselect_create_images_label():
     assert dr.find_ref('- button "Deselect Images" [ref=e9]\n', "image_on") == "@e9"
 
 
+def test_image_prompt_matches_describe_your_image_box():
+    s = '- textbox "Describe your image" [ref=e32]: x\n'
+    assert dr.find_ref(s, "prompt") == "@e32"
+
+
+def test_fill_image_prompt_without_box_raises_drerror():
+    w = dr.GeminiWebEngine.__new__(dr.GeminiWebEngine)
+    with pytest.raises(dr.DrError):
+        w._fill_image_prompt("- button \"x\" [ref=e1]\n", "p", None)
+
+
 def test_image_captures_map_to_every_image_ui_key():
     assert dr.find_ref(snap("image_tools_menu"), "create_image") == "@e36"
     assert not dr.is_checked(snap("image_tools_menu"), "create_image")
