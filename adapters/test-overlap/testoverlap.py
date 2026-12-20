@@ -834,6 +834,10 @@ def rust_test_cmd(state: dict, tests) -> tuple[list[str], dict]:
     meta = state.get("tests_meta", {})
     crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
     env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
+    # ub-gate exports CARGO_NET_OFFLINE. Build scripts read it (ort-sys then skips its cached ONNX
+    # Runtime and hearth-api fails to link), and it differs from the prebuild, so every mutant would
+    # rebuild. ub-gate's network namespace already blocks the network.
+    env.pop("CARGO_NET_OFFLINE", None)
     return ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []), *rust_targets(tests)], env
 
 

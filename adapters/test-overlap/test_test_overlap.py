@@ -7,6 +7,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import testoverlap as to
@@ -147,6 +148,12 @@ class RustTargetsTest(unittest.TestCase):
         self.assertEqual(to.rust_targets(["p/bin:p-cli::d"]), ["--bin", "p-cli"])
         self.assertEqual(to.rust_targets(["p/cdylib:p::e", "p/lib:p::f"]), [])
         self.assertEqual(to.rust_targets(["no-shape"]), [])
+
+    def test_a_mutant_build_drops_the_offline_flag_ub_gate_sets(self):
+        with unittest.mock.patch.dict(os.environ, {"CARGO_NET_OFFLINE": "true"}):
+            args, env = to.rust_test_cmd({"target": "/t"}, ["p/lib:p::a"])
+        self.assertNotIn("CARGO_NET_OFFLINE", env)
+        self.assertEqual(args, ["cargo", "test", "--no-fail-fast", "-p", "p", "--lib"])
 
 
 class FoldTest(unittest.TestCase):
