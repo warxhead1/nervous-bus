@@ -32,6 +32,7 @@ SHIM_MARK = "nervous-bus shim"
 CLIS = {
     "argshape": ("adapters/argshape/argshape.py", "python"),
     "needs-you": ("adapters/needs-you/needs_you.py", "python"),
+    "gate-receipt": ("adapters/gate-receipt/gate_receipt.py", "python"),
     "reflex": ("adapters/reflex-recorder/query.py", "python"),
     "transcripts": ("adapters/transcripts/transcripts.py", "python"),
     "nervous": ("sdk/shell/nervous", "bash"),
@@ -475,7 +476,7 @@ def discover_suites(repo: Path = REPO) -> dict:
 
 # Suites that need only python, pytest, jq and bash.  Everything else (textual dashboards, the
 # prometheus exporter, zsh status bars, live /proc sampling) needs extra packages or programs.
-PORTABLE = ("transcripts", "argshape", "needs-you", "reflex-recorder", "tests", "steering")
+PORTABLE = ("transcripts", "argshape", "needs-you", "gate-receipt", "reflex-recorder", "tests", "steering")
 
 
 def portable_targets(suites: dict, repo: Path = REPO) -> dict:
