@@ -1,0 +1,197 @@
+"""Tests for test-overlap. Run: python3 -m unittest discover -s adapters/test-overlap -p 'test_*.py'"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+import testoverlap as to
+
+TOOL = Path(__file__).resolve().parent / "testoverlap.py"
+
+
+def cov_of(tests):
+    return {"lang": "go", "tests": {t: {"seconds": s, "status": "pass", "units": u, "def": f"x_test.go:{i}"}
+                                    for i, (t, (s, u)) in enumerate(tests.items(), 1)}}
+
+
+class AnalyzeTest(unittest.TestCase):
+    def test_a_subset_test_is_dominated_and_removable(self):
+        rep = to.analyze(cov_of({"big": (1.0, ["a:1", "a:2", "a:3"]), "small": (2.0, ["a:1", "a:2"])}))
+        self.assertEqual(rep["dominated"]["count"], 1)
+        self.assertEqual(rep["removable_set"]["top"][0]["test"], "small")
+        self.assertEqual(rep["removable_set"]["top"][0]["dominated_by"], "big")
+        self.assertEqual(rep["removable_set"]["seconds"], 2.0)
+
+    def test_two_identical_tests_lose_only_one_of_them(self):
+        rep = to.analyze(cov_of({"a": (1.0, ["f:1"]), "b": (3.0, ["f:1"])}))
+        self.assertEqual(rep["zero_unique"]["count"], 2)
+        self.assertEqual([r["test"] for r in rep["removable_set"]["top"]], ["b"])
+        self.assertTrue(rep["removable_set"]["top"][0]["identical"])
+
+    def test_a_test_covered_only_by_the_union_of_others_is_removable_but_not_dominated(self):
+        rep = to.analyze(cov_of({"x": (1.0, ["f:1"]), "y": (1.0, ["f:2"]), "xy": (5.0, ["f:1", "f:2"])}))
+        self.assertEqual(rep["dominated"]["count"], 2)
+        top = rep["removable_set"]["top"]
+        self.assertEqual([r["test"] for r in top], ["xy"])
+        self.assertNotIn("dominated_by", top[0])
+        self.assertAlmostEqual(rep["removable_set"]["share_of_seconds"], 5 / 7, places=3)
+
+    def test_failing_tests_are_left_out(self):
+        cov = cov_of({"a": (1.0, ["f:1"]), "b": (1.0, ["f:1"])})
+        cov["tests"]["b"]["status"] = "fail"
+        rep = to.analyze(cov)
+        self.assertEqual(rep["tests_passing"], 1)
+        self.assertEqual(rep["removable_set"]["count"], 0)
+
+
+class ParseTest(unittest.TestCase):
+    def test_go_profile_keeps_hit_blocks_and_strips_the_module(self):
+        text = "mode: set\nex.com/m/p/a.go:3.10,5.2 2 1\nex.com/m/p/a.go:6.1,7.2 1 0\nex.com/m/p/a_test.go:1.1,2.2 1 1\n"
+        units = to.parse_go_profile(text, "ex.com/m", lambda rel, ln: not to.is_test_path(rel))
+        self.assertEqual(units, {"p/a.go:3-5"})
+
+    def test_lcov_keeps_hit_lines_under_the_root(self):
+        root = Path("/r")
+        text = "SF:/r/src/a.rs\nDA:1,3\nDA:2,0\nend_of_record\nSF:/elsewhere/b.rs\nDA:1,1\nend_of_record\n"
+        self.assertEqual(to.parse_lcov(text, root, lambda r, l: True), {"src/a.rs:1"})
+
+    def test_rust_cfg_test_module_lines_count_as_test_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "lib.rs"
+            f.write_text("pub fn a() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(super::a(), 1);\n    }\n}\n")
+            keep = to.TestCodeFilter(Path(d))
+            self.assertFalse(keep("lib.rs", 2))
+            self.assertTrue(keep("lib.rs", 9))
+            self.assertEqual(to.rust_test_ranges(f), [(5, 11)])
+
+    @unittest.skipUnless(shutil.which("git"), "git is needed")
+    def test_a_file_pulled_in_by_cfg_test_mod_is_test_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "src" / "work"
+            src.mkdir(parents=True)
+            (src / "mod.rs").write_text("pub fn f() {}\n#[cfg(test)]\nmod tests_wait;\n")
+            (src / "tests_wait.rs").write_text("use super::*;\nfn t() { f(); }\n")
+            (src / "model.rs").write_text("pub struct M;\n")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+            keep = to.TestCodeFilter(Path(d))
+            self.assertTrue(keep("src/work/tests_wait.rs", 2))
+            self.assertFalse(keep("src/work/model.rs", 1))
+            self.assertFalse(keep("src/work/mod.rs", 1))
+
+    def test_cost_reads_go_json_junit_pytest_and_nextest(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = Path(d) / "g.json"
+            g.write_text('{"Action":"pass","Package":"m/p","Test":"TestA","Elapsed":0.5}\n'
+                         '{"Action":"pass","Package":"m/p","Test":"TestA/sub","Elapsed":0.4}\n')
+            self.assertEqual(to.parse_cost(g), {"m/p::TestA": 0.5})
+            j = Path(d) / "j.xml"
+            j.write_text('<testsuites><testsuite><testcase classname="c" name="n" time="1.5"/></testsuite></testsuites>')
+            self.assertEqual(to.parse_cost(j), {"c::n": 1.5})
+            p = Path(d) / "p.txt"
+            p.write_text("2.00s call     tests/t.py::test_a\n0.50s setup    tests/t.py::test_a\n"
+                         "        PASS [   0.012s] crate::bin mod::case\n")
+            self.assertEqual(to.parse_cost(p), {"tests/t.py::test_a": 2.5, "crate::bin::mod::case": 0.012})
+
+    def test_dry_pairs_cluster_into_one_group_per_copied_form(self):
+        edn = textwrap.dedent('''\
+            {:candidates [
+             {:score 1.0 :language "go"
+              :left {:file "a_test.go", :start-line 1, :end-line 10}
+              :right {:file "b_test.go", :start-line 5, :end-line 14}}
+             {:score 0.9 :language "go"
+              :left {:file "b_test.go", :start-line 5, :end-line 14}
+              :right {:file "c_test.go", :start-line 1, :end-line 10}}
+            ]}''')
+        groups = to.cluster_pairs(to.parse_dry_edn(edn))
+        self.assertEqual(len(groups), 1)
+        self.assertEqual((groups[0]["forms"], groups[0]["files"], groups[0]["dup_lines"]), (3, 3, 20))
+
+
+class MatrixTest(unittest.TestCase):
+    def test_unique_killers_and_removal_keep_every_killed_mutant(self):
+        cov = cov_of({"a": (1.0, ["f:1"]), "b": (2.0, ["f:1"]), "c": (3.0, ["f:1"]), "d": (4.0, ["f:1"])})
+        recs = [
+            {"file": "f", "lines": [1], "original": ["x"], "mutant": ["y"], "status": "killed", "killers": ["a"], "covering": ["a", "b", "c", "d"]},
+            {"file": "f", "lines": [1], "original": ["x"], "mutant": ["z"], "status": "killed", "killers": ["b", "c"], "covering": ["a", "b", "c", "d"]},
+            {"file": "f", "lines": [2], "original": ["p"], "mutant": ["q"], "status": "survived", "killers": [], "covering": ["a"]},
+        ]
+        rep = to.matrix_report(cov, recs)
+        self.assertEqual(rep["single_killer_mutants"], 1)
+        self.assertEqual(list(rep["unique_killers"]), ["a"])
+        self.assertEqual(rep["tests_covering_no_kill"], 1)
+        self.assertEqual(rep["removable_set"]["ids"], ["d", "c"])
+        self.assertEqual(rep["survivors"], ["f:2 q"])
+
+
+class FoldTest(unittest.TestCase):
+    def test_only_a_test_whose_target_file_was_mutated_is_judged(self):
+        cov = {"lang": "go", "tests": {
+            "a": {"seconds": 1.0, "status": "pass", "units": ["m.go:1-1", "m.go:2-2"], "def": None},
+            "b": {"seconds": 2.0, "status": "pass", "units": ["m.go:1-1", "m.go:2-2"], "def": None},
+            "c": {"seconds": 3.0, "status": "pass", "units": ["o.go:1-1", "o.go:2-2", "o.go:3-3", "m.go:1-1"], "def": None},
+            "d": {"seconds": 0.5, "status": "pass", "units": ["o.go:1-1", "o.go:2-2", "o.go:3-3"], "def": None},
+            "e": {"seconds": 0.1, "status": "pass", "units": ["z.go:1-1"], "def": None},
+            "f": {"seconds": 0.1, "status": "pass", "units": ["z.go:2-2"], "def": None},
+        }}
+        rep = to.analyze(cov)
+        mut = {"files": ["m.go"], "unique_killers": {"a": {"unique": 1}},
+               "zero_unique_kill_tests": ["b", "c"], "removable_set": {"ids": ["b", "c"]}}
+        f = to.fold_mutation(cov, rep, [mut], 10)
+        self.assertEqual([t["test"] for t in f["confirmed"]["tests"]], ["b"])
+        self.assertEqual(f["incidental_coverage_candidates"], 1)
+
+
+def have(tool):
+    return shutil.which(tool) is not None
+
+
+@unittest.skipUnless(have("go") and have("git"), "go and git are needed")
+class GoEndToEndTest(unittest.TestCase):
+    """A tiny module where TestAbsNegative repeats TestAbsBoth, added after the base commit."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="to-go-"))
+        (self.d / "go.mod").write_text("module ex.com/m\n\ngo 1.21\n")
+        (self.d / "abs.go").write_text("package m\n\nfunc Abs(x int) int {\n\tif x < 0 {\n\t\treturn -x\n\t}\n\treturn x\n}\n")
+        (self.d / "abs_test.go").write_text(
+            "package m\n\nimport \"testing\"\n\nfunc TestAbsBoth(t *testing.T) {\n\tif Abs(-2) != 2 || Abs(3) != 3 {\n\t\tt.Fatal()\n\t}\n}\n")
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        self.env = env
+        for c in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "base"]):
+            subprocess.run(["git", *c], cwd=self.d, env=env, check=True)
+        with open(self.d / "abs_test.go", "a") as fh:
+            fh.write("\nfunc TestAbsNegative(t *testing.T) {\n\tif Abs(-5) != 5 {\n\t\tt.Fatal()\n\t}\n}\n")
+        subprocess.run(["git", "commit", "-qam", "dup"], cwd=self.d, env=env, check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def cli(self, *args):
+        p = subprocess.run([sys.executable, str(TOOL), *args], cwd=self.d, capture_output=True, text=True, timeout=300)
+        return p.returncode, json.loads(p.stdout)
+
+    def test_cover_overlap_and_check_flag_the_repeated_test(self):
+        work = self.d.parent / (self.d.name + "-work")
+        rc, out = self.cli("cover", "--work", str(work), "--out", str(work / "cov.json"))
+        self.assertEqual(rc, 0, out)
+        cov = json.loads((work / "cov.json").read_text())
+        self.assertEqual(sorted(cov["tests"]), [".::TestAbsBoth", ".::TestAbsNegative"])
+        self.assertEqual(cov["tests"][".::TestAbsNegative"]["def"], "abs_test.go:11")
+        rc, rep = self.cli("overlap", str(work / "cov.json"))
+        self.assertEqual(rep["dominated"]["count"], 1)
+        self.assertEqual(rep["removable_set"]["top"][0]["dominated_by"], ".::TestAbsBoth")
+        rc, chk = self.cli("check", "--base", "HEAD~1", "--cov", str(work / "cov.json"), "--strict")
+        self.assertEqual(rc, 1)
+        self.assertEqual([w["test"] for w in chk["warnings"]], [".::TestAbsNegative"])
+        self.assertEqual(chk["warnings"][0]["dominated_by"], [".::TestAbsBoth"])
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

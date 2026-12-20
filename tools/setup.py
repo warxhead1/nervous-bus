@@ -476,7 +476,7 @@ def discover_suites(repo: Path = REPO) -> dict:
 
 # Suites that need only python, pytest, jq and bash.  Everything else (textual dashboards, the
 # prometheus exporter, zsh status bars, live /proc sampling) needs extra packages or programs.
-PORTABLE = ("transcripts", "argshape", "needs-you", "gate-receipt", "reflex-recorder", "tests", "steering")
+PORTABLE = ("transcripts", "argshape", "needs-you", "gate-receipt", "reflex-recorder", "test-overlap", "tests", "steering")
 
 
 def portable_targets(suites: dict, repo: Path = REPO) -> dict:
