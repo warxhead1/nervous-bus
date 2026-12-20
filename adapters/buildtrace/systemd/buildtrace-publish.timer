@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish buildtrace runs to the bus every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=buildtrace-publish.service
+
+[Install]
+WantedBy=timers.target

@@ -4,7 +4,7 @@ Generated index of every channel schema in `schemas/*.json`, clustered by domain
 
 Discover from the CLI: `nervous schemas --cluster <name>` filters to one cluster, `nervous schemas --search <keyword>` does a substring match.
 
-**406 channels** across 5 clusters.
+**408 channels** across 5 clusters.
 
 | Cluster | Channels | Scope |
 | --- | --: | --- |
@@ -12,7 +12,7 @@ Discover from the CLI: `nervous schemas --cluster <name>` filters to one cluster
 | [Autobench](#autobench) | 54 | autobench.* evolution loop (case/judge/improver/budget/...) |
 | [Hearth](#hearth) | 55 | hearth-loom PR pipeline, bead lifecycle, loom executions |
 | [Tengine](#tengine) | 42 | tengine shadergen + silo session telemetry |
-| [Cross-cutting](#cross-cutting) | 228 | bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast |
+| [Cross-cutting](#cross-cutting) | 230 | bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast |
 
 ## Session Lifecycle
 
@@ -231,6 +231,8 @@ _bus internals, kb, GPU kernels, funsearch, system/pulse, per-project broadcast_
 | `_per-project.research.finding.v1` ⚠️ | _per-project.research.finding.v1 |
 | `_per-project.rule.push.v1` ⚠️ | _per-project.rule.push.v1 |
 | `_per-project.skill.push.v1` ⚠️ | _per-project.skill.push.v1 |
+| `bus.build.run.v1` | bus.build.run v1 |
+| `bus.build.summary.v1` | bus.build.summary v1 |
 | `bus.channel.stale.v1` | bus.channel.stale v1 |
 | `bus.container.killed.v1` | bus.container.killed v1 |
 | `bus.dashboard.v1` | bus.dashboard v1 |

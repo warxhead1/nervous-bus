@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nervous-bus/schemas/bus.build.summary.v1.json",
+  "title": "bus.build.summary v1",
+  "description": "Rolling 24 h build totals from adapters/buildtrace, the same JSON `buildtrace query` prints. Published after every publisher run that sent new bus.build.run.v1 events, and at least every 15 minutes. Totals count top-level runs only (a run inside another traced run is part of its parent's CPU). Lists hold at most 10 rows, worktrees at most 3 per repo. A dashboard reads the latest event and needs nothing else.",
+  "type": "object",
+  "required": ["specversion", "id", "source", "type", "datacontenttype", "time", "data"],
+  "properties": {
+    "specversion": {"type": "string", "const": "1.0"},
+    "id": {"type": "string"},
+    "source": {"type": "string"},
+    "type": {"type": "string", "const": "bus.build.summary.v1"},
+    "datacontenttype": {"type": "string", "const": "application/json"},
+    "time": {"type": "string", "format": "date-time"},
+    "data": {
+      "type": "object",
+      "required": ["since", "until", "host", "runs", "top_level_runs", "wall_s", "cpu_s", "fails", "by_repo", "slowest_verbs", "tools", "who", "cache"],
+      "$defs": {
+        "row": {
+          "type": "object",
+          "required": ["key", "runs", "wall_s", "cpu_s", "fails"],
+          "properties": {
+            "key": {"type": "string"}, "runs": {"type": "integer"}, "wall_s": {"type": "number"},
+            "cpu_s": {"type": "number"}, "fails": {"type": "integer"}
+          }
+        }
+      },
+      "properties": {
+        "since": {"type": "string", "format": "date-time"},
+        "until": {"type": "string", "format": "date-time"},
+        "host": {"type": "string"},
+        "runs": {"type": "integer", "minimum": 0},
+        "top_level_runs": {"type": "integer", "minimum": 0},
+        "wall_s": {"type": "number", "minimum": 0},
+        "cpu_s": {"type": "number", "minimum": 0},
+        "fails": {"type": "integer", "minimum": 0},
+        "by_repo": {
+          "type": ["array", "null"],
+          "items": {
+            "allOf": [{"$ref": "#/properties/data/$defs/row"}],
+            "properties": {"worktrees": {"type": ["array", "null"], "items": {"$ref": "#/properties/data/$defs/row"}}}
+          }
+        },
+        "slowest_verbs": {
+          "type": ["array", "null"],
+          "description": "Ranked by total wall time.",
+          "items": {
+            "type": "object",
+            "required": ["tool", "verb", "repo", "runs", "wall_s", "wall_p50", "wall_p95", "wall_max", "cpu_s"],
+            "properties": {
+              "tool": {"type": "string"}, "verb": {"type": "string"}, "repo": {"type": "string"},
+              "runs": {"type": "integer"}, "wall_s": {"type": "number"}, "wall_p50": {"type": "number"},
+              "wall_p95": {"type": "number"}, "wall_max": {"type": "number"}, "cpu_s": {"type": "number"},
+              "max_rss_kb": {"type": "integer"}
+            }
+          }
+        },
+        "tools": {"type": ["array", "null"], "items": {"$ref": "#/properties/data/$defs/row"}},
+        "who": {"type": ["array", "null"], "items": {"$ref": "#/properties/data/$defs/row"}},
+        "cache": {
+          "type": "object",
+          "properties": {
+            "cargo_pool": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}},
+            "cargo_pool_hit_rate": {"type": ["number", "null"]},
+            "cargo_pool_miss_reasons": {"type": ["object", "null"], "additionalProperties": {"type": "integer"}},
+            "sccache": {"type": "object"},
+            "sccache_hit_rate": {"type": ["number", "null"]},
+            "sccache_runs": {"type": "integer"}
+          }
+        },
+        "pre_exec_us": {
+          "type": "object",
+          "description": "Distribution of each run's pre_us: the wrapper's own start-up cost before the tool forks.",
+          "properties": {"p50": {"type": "number"}, "p95": {"type": "number"}, "max": {"type": "number"}}
+        }
+      }
+    }
+  }
+}

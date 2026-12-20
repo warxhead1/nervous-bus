@@ -1,0 +1,27 @@
+[Unit]
+Description=nervous-bus buildtrace: publish new build runs from the buildtrace spool to bus.build.run.v1
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/buildtrace publish --nervous %h/projects/nervous-bus/sdk/shell/nervous
+# The publisher itself is never traced: its own git calls would land in the spool.
+Environment=BUILDTRACE_OFF=1
+Environment=NERVOUS_PYTHON=/usr/bin/python3
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+ProtectHome=read-only
+ReadWritePaths=%h/data2/buildtrace %h/.cache/nervous-bus
+# nervous publish-batch may run mktemp; the user TMPDIR sits under the read-only home.
+PrivateTmp=true
+Environment=TMPDIR=/tmp
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=10%
+MemoryMax=256M
+TimeoutStartSec=120s
+SyslogIdentifier=buildtrace-publish
+# Install:
+#   cp adapters/buildtrace/systemd/buildtrace-publish.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now buildtrace-publish.timer
+#   journalctl --user -u buildtrace-publish.service -n 20

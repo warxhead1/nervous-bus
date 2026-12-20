@@ -1,0 +1,67 @@
+{
+  "v": 1,
+  "id": "01a291a72303e9e04a12da796ad9",
+  "host": "host1",
+  "tool": "go",
+  "verb": "vet",
+  "argv": [
+    "-C",
+    "/home/user/data2/worktrees/claude-hook-fast/buildtrace",
+    "vet",
+    "./cmd/buildtrace"
+  ],
+  "start": "2026-12-20T04:12:59.52323023Z",
+  "wall_s": 0.539,
+  "user_s": 0.097,
+  "sys_s": 0.061,
+  "max_rss_kb": 32396,
+  "exit": 0,
+  "pid": 2967624,
+  "pre_us": 218,
+  "cwd": "/home/user/data2/worktrees/arpg-survivors/agent-a14aa534976da774e",
+  "git": {
+    "toplevel": "/home/user/data2/worktrees/claude-hook-fast/buildtrace",
+    "repo": "claude-hook-fast",
+    "branch": "buildtrace",
+    "head": "0b3e3f6fb0680603674f4151e0f3222080c62e80",
+    "tree": "8a5dfd9f94b764c9913f00e00efcc94263140856",
+    "worktree": true,
+    "worktree_name": "buildtrace",
+    "common_dir": "/home/user/projects/claude-hook-fast/.git",
+    "canonical": "/home/user/projects/claude-hook-fast",
+    "bare": false
+  },
+  "who": {
+    "label": "claude:00000000",
+    "claude_session": "00000000-0000-4000-8000-000000000000",
+    "orca_worktree": "/home/user/data2/orca/arpg-survivors/buildout",
+    "unit": "app-terminal.scope",
+    "agent": "claude",
+    "chain": [
+      {
+        "pid": 2965095,
+        "comm": "zsh"
+      },
+      {
+        "pid": 3292323,
+        "comm": "claude"
+      }
+    ]
+  },
+  "cache": {
+    "sccache": {
+      "requests": 120,
+      "hits": 80,
+      "misses": 30,
+      "not_cacheable": 10
+    },
+    "cargo_pool": {
+      "event": "hit",
+      "slot": "pool-1",
+      "project": "hearth",
+      "verb": "test",
+      "ts": "2026-12-19T20:43:35-0700",
+      "pid": 2967624
+    }
+  }
+}
