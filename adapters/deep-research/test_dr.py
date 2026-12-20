@@ -1719,6 +1719,21 @@ def test_image_ready_matches_expand_image_button():
     assert dr.find_refs(s, "image_more") == ["@e124"]
 
 
+def test_download_retries_once_on_stale_ref(tmp_path):
+    class Stale(FakeImage):
+        stale = 1
+
+        def __call__(self, args):
+            if args[0] == "download" and self.stale:
+                self.stale -= 1
+                return json.dumps({"ok": False, "error": {"code": "browser_stale_ref", "message": "Unknown ref: e186"}})
+            return super().__call__(args)
+    fake = Stale()
+    eng, _ = image_engine(tmp_path, fake)
+    run = dr.execute_image(eng, IMG_PROMPT, tmp_path / "s.png", CFG, tmp_path / "runs")
+    assert run["status"] == "completed" and len(fake.downloads) == 1
+
+
 def test_image_captures_map_to_every_image_ui_key():
     assert dr.find_ref(snap("image_tools_menu"), "create_image") == "@e36"
     assert not dr.is_checked(snap("image_tools_menu"), "create_image")

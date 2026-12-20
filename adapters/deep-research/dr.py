@@ -1071,11 +1071,21 @@ class GeminiWebEngine(Engine):
     def save_image(self, snap, dest):
         """Save the newest image through its own Download item (the full-size file) to `dest`."""
         self._step = "download"
-        more = find_refs(snap, "image_more")
-        if not more:
-            raise DrError("the image has no menu to download it from", EXIT_API)
-        item = self._menu_item(more[-1], "image_download", "the image's download item")
-        path = Path(self.browser.download(item, dest))
+        for attempt in range(3):
+            if attempt:
+                snap = self.browser.snapshot()
+            more = find_refs(snap, "image_more")
+            if not more:
+                raise DrError("the image has no menu to download it from", EXIT_API)
+            # A retry may find the menu still open: use its item rather than a click that would close it.
+            item = (find_ref(snap, "image_download") if attempt else None) or \
+                self._menu_item(more[-1], "image_download", "the image's download item")
+            try:
+                path = Path(self.browser.download(item, dest))
+                break
+            except DrError as e:
+                if "browser_stale_ref" not in str(e) or attempt == 2:
+                    raise
         if not path.is_file() or not path.stat().st_size:
             raise DrError(f"the download left no file at {path}", EXIT_API)
         return path
