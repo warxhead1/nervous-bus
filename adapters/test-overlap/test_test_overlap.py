@@ -236,6 +236,16 @@ class RustEndToEndTest(unittest.TestCase):
             self.assertIn("src/main.rs:2", t["runs_the_binary"]["units"])
             rep = to.analyze(cov)
             self.assertEqual(rep["removable_set"]["top"][0]["test"].split("::")[-1], "neg_only")
+            if have("ub-gate"):
+                p = subprocess.run([sys.executable, str(TOOL), "mutate", "--cov", str(work / "cov.json"), "--workers", "1",
+                                    "--lines", "2,3", "src/lib.rs"], cwd=d, capture_output=True, text=True, timeout=900)
+                mut = json.loads(p.stdout)
+                self.assertEqual(mut["status"]["killed"], 1, mut)
+                self.assertEqual(mut["single_killer_mutants"], 0)
+                recs = [json.loads(line) for line in Path(mut["matrix"]).read_text().splitlines()]
+                killers = [r["killers"] for r in recs if r["status"] == "killed"][0]
+                self.assertEqual(sorted(k.split("::")[-1] for k in killers), ["both_signs", "neg_only", "runs_the_binary"])
+                self.assertTrue(any(sv.startswith("src/lib.rs:2 ") for sv in mut["survivors"]))
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

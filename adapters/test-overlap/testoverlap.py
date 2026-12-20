@@ -324,7 +324,8 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
             leaf = name.split("::")[-1]
             loc = locate_def(sorted(pkgdir.rglob("*.rs")), rf"\bfn {re.escape(leaf)}\s*[<(]", root)
             tests[tid] = {"seconds": round(secs, 4), "status": "pass" if r.returncode == 0 else "fail",
-                          "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None}
+                          "units": sorted(units), "def": f"{loc[0]}:{loc[1]}" if loc else None,
+                          "pkg": renv["CARGO_PKG_NAME"], "name": name}
         log(f"rust {crate}/{tname}: {len(names)} tests")
     return {"lang": "rust", "unit": "line", "tests": tests}
 
@@ -731,15 +732,16 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
         out.unlink()
         return failed, "ok"
     if lang == "rust":
-        names = sorted({t.split("::", 1)[1] for t in tests})
-        crates = sorted({t.split("/", 1)[0] for t in tests})
+        meta = state.get("tests_meta", {})
+        names = sorted({meta.get(t, {}).get("name") or t.split("::", 1)[1] for t in tests})
+        crates = sorted({meta.get(t, {}).get("pkg") or t.split("/", 1)[0] for t in tests})
         env = dict(os.environ, CARGO_TARGET_DIR=state["target"], CARGO_BUILD_BUILD_DIR=state["target"] + "/build")
         args = ["cargo", "test", "--no-fail-fast", *sum((["-p", c] for c in crates), []), "--", "--exact", *names]
         r = run(args, cwd=cwd, env=env, timeout=state["timeout"])
         if "error[E" in r.stderr or ("could not compile" in r.stderr):
             return set(tests), "build_error"
         bad = set(re.findall(r"^test (\S+) \.\.\. FAILED", r.stdout, re.M))
-        failed = {t for t in tests if t.split("::", 1)[1] in bad}
+        failed = {t for t in tests if (meta.get(t, {}).get("name") or t.split("::", 1)[1]) in bad}
         return failed, "ok"
     raise RuntimeError(f"mutate does not support {lang}")
 
@@ -750,6 +752,7 @@ def killrun(state_path: Path) -> int:
     cwd = Path.cwd()
     root = Path(state["root"])
     cov = json.loads(Path(state["cov"]).read_text())
+    state["tests_meta"] = {t: {"pkg": v.get("pkg"), "name": v.get("name")} for t, v in cov["tests"].items()}
     for rel in state["files"]:
         mut, orig = cwd / rel, root / rel
         if not mut.exists() or mut.is_symlink():
