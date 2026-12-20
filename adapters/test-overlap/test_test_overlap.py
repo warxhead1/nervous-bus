@@ -213,7 +213,7 @@ class RustEndToEndTest(unittest.TestCase):
                 "pub fn abs(x: i64) -> i64 {\n    if x < 0 {\n        -x\n    } else {\n        x\n    }\n}\n\n"
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn both_signs() {\n        assert_eq!(super::abs(-2), 2);\n"
                 "        assert_eq!(super::abs(3), 3);\n    }\n    #[test]\n    fn neg_only() {\n"
-                "        assert_eq!(super::abs(-5), 5);\n    }\n}\n")
+                "        assert_eq!(super::abs(-5), 5);\n        assert!(std::env::var(\"CARGO_MANIFEST_DIR\").is_ok());\n    }\n}\n")
             (d / "src" / "main.rs").write_text("fn main() {\n    println!(\"{}\", absr::abs(-1));\n}\n")
             (d / "tests" / "cli.rs").write_text(
                 "#[test]\nfn runs_the_binary() {\n    let o = std::process::Command::new(env!(\"CARGO_BIN_EXE_absr\")).output().unwrap();\n"
@@ -227,6 +227,7 @@ class RustEndToEndTest(unittest.TestCase):
             cov = json.loads((work / "cov.json").read_text())
             t = {k.split("::")[-1]: v for k, v in cov["tests"].items()}
             self.assertEqual(sorted(t), ["both_signs", "neg_only", "runs_the_binary"])
+            self.assertEqual({v["status"] for v in t.values()}, {"pass"})
             self.assertTrue(all(u.startswith("src/") for v in t.values() for u in v["units"]))
             self.assertIn("src/lib.rs:3", t["neg_only"]["units"])
             self.assertNotIn("src/lib.rs:5", t["neg_only"]["units"])

@@ -255,6 +255,20 @@ def llvm_tool(name: str) -> str:
     return str(p)
 
 
+def cargo_run_env(msg: dict) -> dict:
+    """The variables `cargo test` sets when it runs a test binary, which tests may read at run time."""
+    pid = msg.get("package_id", "")
+    m = re.search(r"#(?:([^@]+)@)?([^#@]+)$", pid)
+    name = (m.group(1) if m and m.group(1) else msg["target"]["name"])
+    version = m.group(2) if m else "0.0.0"
+    mp = msg["manifest_path"]
+    env = {"CARGO_MANIFEST_DIR": str(Path(mp).parent), "CARGO_MANIFEST_PATH": mp, "CARGO_PKG_NAME": name,
+           "CARGO_PKG_VERSION": version, "CARGO_CRATE_NAME": msg["target"]["name"].replace("-", "_")}
+    if shutil.which("cargo"):
+        env["CARGO"] = shutil.which("cargo")
+    return env
+
+
 def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | None) -> dict:
     """Instrumented build in its own target and build dir, so the cargo pool shim passes through."""
     tgt = work / "target"
@@ -276,12 +290,14 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
         if m.get("reason") == "compiler-artifact" and m.get("executable"):
             objects.append(m["executable"])
             if m.get("profile", {}).get("test"):
-                bins.append((m["target"]["name"], m["target"]["kind"][0], m["executable"], Path(m["manifest_path"]).parent))
+                bins.append((m["target"]["name"], m["target"]["kind"][0], m["executable"], Path(m["manifest_path"]).parent,
+                             cargo_run_env(m)))
     profdata, llvmcov = llvm_tool("llvm-profdata"), llvm_tool("llvm-cov")
     keep = TestCodeFilter(root)
     tests = {}
-    for tname, kind, exe, pkgdir in bins:
-        listing = run([exe, "--list", "--format", "terse"], cwd=pkgdir, env=env).stdout
+    for tname, kind, exe, pkgdir, renv in bins:
+        env_t = dict(env, **renv)
+        listing = run([exe, "--list", "--format", "terse"], cwd=pkgdir, env=env_t).stdout
         names = [l[:-len(": test")] for l in listing.splitlines() if l.endswith(": test")]
         crate = pkgdir.name
         for name in names:
@@ -291,7 +307,7 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
             pdir = work / "prof"
             shutil.rmtree(pdir, ignore_errors=True)
             pdir.mkdir()
-            tenv = dict(env, LLVM_PROFILE_FILE=str(pdir / "t-%p-%m.profraw"))
+            tenv = dict(env_t, LLVM_PROFILE_FILE=str(pdir / "t-%p-%m.profraw"))
             t0 = time.monotonic()
             r = run([exe, "--exact", name, "--test-threads", "1", "-q"], cwd=pkgdir, env=tenv, timeout=900)
             secs = time.monotonic() - t0
