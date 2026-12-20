@@ -157,7 +157,7 @@ UI = {
     # the "Create image" tool, which runs Nano Banana 3 whatever the picker shows.
     "create_image": ("menuitemcheckbox", r"^Create images?$"),
     # the composer chip while the image tool is on.
-    "image_on": ("button", r"^Deselect Images?$"),
+    "image_on": ("button", r"^Deselect (Create )?[Ii]mages?$"),
     # appears only once the prompt box holds text; its label gains ", 16:9" once a ratio is picked.
     "aspect": ("button", r"^Aspect ratio\b"),
     # one item per ratio in the aspect menu; %s is the escaped ratio.

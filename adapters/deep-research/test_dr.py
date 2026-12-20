@@ -1695,6 +1695,12 @@ def make_image(tmp_path, fake=None, aspect="16:9", out=None, cfg=None):
     return run, fake, clk
 
 
+def test_image_chip_matches_renamed_deselect_create_images_label():
+    s = '- button "Deselect Create images" [ref=e57]\n  - StaticText "Images"\n'
+    assert dr.find_ref(s, "image_on") == "@e57"
+    assert dr.find_ref('- button "Deselect Images" [ref=e9]\n', "image_on") == "@e9"
+
+
 def test_image_captures_map_to_every_image_ui_key():
     assert dr.find_ref(snap("image_tools_menu"), "create_image") == "@e36"
     assert not dr.is_checked(snap("image_tools_menu"), "create_image")
