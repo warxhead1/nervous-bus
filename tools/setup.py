@@ -35,6 +35,7 @@ CLIS = {
     "gate-receipt": ("adapters/gate-receipt/gate_receipt.py", "python"),
     "reflex": ("adapters/reflex-recorder/query.py", "python"),
     "transcripts": ("adapters/transcripts/transcripts.py", "python"),
+    "test-overlap": ("adapters/test-overlap/testoverlap.py", "python"),
     "nervous": ("sdk/shell/nervous", "bash"),
     "nbd": ("sdk/shell/nbd", "bash"),
     "probe": ("sdk/shell/probe", "bash"),
