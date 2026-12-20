@@ -52,7 +52,8 @@ reads `bus.build.run.v1` history or `buildtrace query --runs`.
 
 Gate scripts and cargo are traced by calling `buildtrace exec` themselves (a shim cannot take a
 path like `scripts/gate.sh`). cargo goes through `~/.local/bin/cargo` (hearth `scripts/cargo-pool`),
-which execs the real cargo through `buildtrace exec` once it is wired.
+which execs the real cargo through `buildtrace exec --tool cargo`, so the run carries the
+pid the cargo-pool event names. `CARGO_POOL_BUILDTRACE=` (empty) turns that off.
 
 Tests: `python3 -m pytest tests/test_buildtrace_schemas.py` covers the schemas here. The recorder
 and publisher tests are `go test ./internal/buildtrace` in claude-hook-fast.
