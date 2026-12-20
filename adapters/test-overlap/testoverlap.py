@@ -176,6 +176,9 @@ def locate_def(files: list[Path], pattern: str, root: Path) -> tuple[str, int] |
     return None
 
 
+STRAY_LOCK = threading.Lock()
+
+
 def run_each(items: list, fn, work: Path, jobs: int) -> list:
     """Run fn(item, slot_dir) for each item, `jobs` at a time. Each worker owns one slot dir, so
     profiles from concurrent tests never mix. Per-test seconds grow with load when jobs > 1."""
@@ -359,6 +362,15 @@ def cover_rust(root: Path, selectors: list[str], work: Path, test_filter: str | 
             t0 = time.monotonic()
             r = run([exe, "--exact", name, "--test-threads", "1", "-q"], cwd=pkgdir, env=tenv, timeout=900)
             secs = time.monotonic() - t0
+            # A child run with a cleared env writes default_*.profraw into its cwd. Take it out of
+            # the checkout. Serially it is this test's; in parallel no test can claim it.
+            with STRAY_LOCK:
+                for sp in {p for d in (pkgdir, root) for p in d.glob("default_*.profraw")}:
+                    if jobs == 1:
+                        shutil.move(str(sp), pdir / sp.name)
+                    else:
+                        (work / "stray").mkdir(exist_ok=True)
+                        shutil.move(str(sp), work / "stray" / f"{time.monotonic_ns()}-{sp.name}")
             raws = list(pdir.glob("*.profraw"))
             units = set()
             if raws:

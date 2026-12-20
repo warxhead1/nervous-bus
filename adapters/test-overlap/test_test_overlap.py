@@ -241,7 +241,10 @@ class RustEndToEndTest(unittest.TestCase):
             (d / "src" / "main.rs").write_text("fn main() {\n    println!(\"{}\", absr::abs(-1));\n}\n")
             (d / "tests" / "cli.rs").write_text(
                 "#[test]\nfn runs_the_binary() {\n    let o = std::process::Command::new(env!(\"CARGO_BIN_EXE_absr\")).output().unwrap();\n"
-                "    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), \"1\");\n}\n")
+                "    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), \"1\");\n}\n"
+                "#[test]\nfn runs_the_binary_with_a_clean_env() {\n"
+                "    let o = std::process::Command::new(env!(\"CARGO_BIN_EXE_absr\")).env_clear().output().unwrap();\n"
+                "    assert!(o.status.success());\n}\n")
             subprocess.run(["git", "init", "-q"], cwd=d, check=True)
             subprocess.run(["git", "add", "-A"], cwd=d, check=True)
             work = d / "work"
@@ -250,7 +253,10 @@ class RustEndToEndTest(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr[-2000:])
             cov = json.loads((work / "cov.json").read_text())
             t = {k.split("::")[-1]: v for k, v in cov["tests"].items()}
-            self.assertEqual(sorted(t), ["both_signs", "neg_only", "runs_the_binary"])
+            self.assertEqual(sorted(t), ["both_signs", "neg_only", "runs_the_binary", "runs_the_binary_with_a_clean_env"])
+            # A child with a cleared env still counts, and leaves no profile in the checkout.
+            self.assertIn("src/main.rs:2", t["runs_the_binary_with_a_clean_env"]["units"])
+            self.assertEqual([p for p in d.rglob("default_*.profraw") if work not in p.parents], [])
             # Ids name the package, not the checkout directory (to-rs-XXXX here).
             self.assertTrue(all(k.startswith("absr/") for k in cov["tests"]), list(cov["tests"]))
             self.assertEqual({v["status"] for v in t.values()}, {"pass"})
@@ -261,7 +267,11 @@ class RustEndToEndTest(unittest.TestCase):
             self.assertFalse(any(int(u.rsplit(":", 1)[1]) >= 9 for u in t["both_signs"]["units"] if "lib.rs" in u))
             self.assertIn("src/main.rs:2", t["runs_the_binary"]["units"])
             rep = to.analyze(cov)
-            self.assertEqual(rep["removable_set"]["top"][0]["test"].split("::")[-1], "neg_only")
+            # The two binary tests cover the same lines, so the greedy set drops whichever ran slower.
+            dropped = sorted(r["test"].split("::")[-1] for r in rep["removable_set"]["top"])
+            self.assertEqual(dropped[0], "neg_only")
+            self.assertEqual(len(dropped), 2)
+            self.assertIn(dropped[1], ("runs_the_binary", "runs_the_binary_with_a_clean_env"))
             if have("ub-gate"):
                 p = subprocess.run([sys.executable, str(TOOL), "mutate", "--cov", str(work / "cov.json"), "--workers", "1",
                                     "--lines", "2,3", "src/lib.rs"], cwd=d, capture_output=True, text=True, timeout=900)
