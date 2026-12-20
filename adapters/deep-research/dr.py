@@ -165,7 +165,8 @@ UI = {
     # one item per ratio in the aspect menu; %s is the escaped ratio.
     "aspect_item": ("menuitemradio", r"^%s$"),
     # the finished image is a button whose name is the alt text ", AI generated".
-    "image_ready": ("button", r"AI generated$"),
+    # Since 2026-12-20 the alt-text button is gone; the finished image shows "Expand image" and "Edit image".
+    "image_ready": ("button", r"AI generated$|^Expand image$"),
     # the image's own menu; its Download item is the full-size file (not the on-page preview).
     "image_more": ("button", r"^More options$"),
     "image_download": ("menuitem", r"^Download( image)?$"),

@@ -1712,6 +1712,13 @@ def test_fill_image_prompt_without_box_raises_drerror():
         w._fill_image_prompt("- button \"x\" [ref=e1]\n", "p", None)
 
 
+def test_image_ready_matches_expand_image_button():
+    s = ('- region "Gemini" [ref=e116]\n  - button "Expand image" [ref=e122]\n'
+         '  - button "Edit image" [ref=e123]\n  - button "More options" [ref=e124]\n')
+    assert dr.find_refs(s, "image_ready") == ["@e122"]
+    assert dr.find_refs(s, "image_more") == ["@e124"]
+
+
 def test_image_captures_map_to_every_image_ui_key():
     assert dr.find_ref(snap("image_tools_menu"), "create_image") == "@e36"
     assert not dr.is_checked(snap("image_tools_menu"), "create_image")
