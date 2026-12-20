@@ -277,5 +277,37 @@ class PythonEndToEndTest(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+@unittest.skipUnless(have("git") and have("ub-gate") and coverage_ready(), "git, ub-gate and coverage.py are needed")
+class PythonMutateTest(unittest.TestCase):
+    """The tests put the resolved real tree first on sys.path, as arpg's forge helpers do."""
+
+    def test_a_mutant_is_killed_even_when_tests_import_from_the_resolved_tree(self):
+        d = Path(tempfile.mkdtemp(prefix="to-pm-"))
+        try:
+            (d / "pytest.ini").write_text("[pytest]\n")
+            (d / "pkg").mkdir()
+            (d / "pkg" / "__init__.py").write_text("")
+            (d / "pkg" / "absm.py").write_text("def absv(x):\n    if x < 0:\n        return -x\n    return x\n")
+            (d / "tests").mkdir()
+            (d / "tests" / "test_absm.py").write_text(
+                "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+                "from pkg import absm\n\ndef test_neg():\n    assert absm.absv(-5) == 5\n\n"
+                "def test_pos():\n    assert absm.absv(4) == 4\n")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+            work = d.parent / (d.name + "-work")
+            p = subprocess.run([sys.executable, str(TOOL), "cover", "--lang", "python", "--python", sys.executable,
+                                "--work", str(work), "--out", str(work / "cov.json")], cwd=d, capture_output=True, text=True, timeout=300)
+            self.assertEqual(p.returncode, 0, p.stderr[-1500:])
+            p = subprocess.run([sys.executable, str(TOOL), "mutate", "--cov", str(work / "cov.json"), "--workers", "1",
+                                "--python", sys.executable, "pkg/absm.py"], cwd=d, capture_output=True, text=True, timeout=600)
+            rep = json.loads(p.stdout)
+            self.assertGreater(rep["status"]["killed"], 0, rep)
+            self.assertIn("tests/test_absm.py::test_neg", rep["unique_killers"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(d.parent / (d.name + "-work"), ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

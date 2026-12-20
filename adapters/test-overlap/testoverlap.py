@@ -694,8 +694,16 @@ def run_selected(lang: str, cwd: Path, tests: list[str], state: dict) -> tuple[s
         return failed, "ok"
     if lang == "python":
         out = cwd / ".test-overlap-outcomes.jsonl"
-        env = dict(os.environ, TEST_OVERLAP_OUTCOMES=str(out),
-                   PYTHONPATH=os.pathsep.join(p for p in (str(HERE), os.environ.get("PYTHONPATH", "")) if p))
+        root = Path(state["root"])
+        redirect = {}
+        for rel in state["files"]:
+            if (cwd / rel).exists() and not (cwd / rel).is_symlink():
+                for orig in {str(root / rel), os.path.realpath(root / rel)}:
+                    redirect[orig] = str(cwd / rel)
+        env = dict(os.environ, TEST_OVERLAP_OUTCOMES=str(out), TEST_OVERLAP_REDIRECT=json.dumps(redirect),
+                   PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONPATH=os.pathsep.join(p for p in (str(HERE), str(HERE / "pyredirect"),
+                                                          os.environ.get("PYTHONPATH", "")) if p))
         r = run([state.get("python", "python3"), "-m", "pytest", "-p", "testoverlap_pytest", "-p", "no:cacheprovider",
                  "-q", *tests], cwd=cwd, env=env, timeout=state["timeout"])
         if not out.exists():
