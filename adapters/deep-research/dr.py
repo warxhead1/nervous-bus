@@ -217,23 +217,43 @@ COMPLETED_TEXT = re.compile(r"I.ve completed your research", re.I)
 _ICON_LIGATURE = re.compile(r"\b[a-z]+(?:_[a-z]+)+(?=[A-Z])")
 
 
-def is_stub_report(markdown):
-    """True when the extracted 'report' is empty or only the progress caption of a run that has not
-    produced one yet. Gemini shows the report toolbar (Docs) before the report body exists, so the
-    toolbar alone proves nothing (2026-12-19: five runs saved 'Starting research...' as the report)."""
+# Gemini's caption between the research and the report: the plan, thinking log and source list are up, the report body is not.
+# Observed 2026-12-20 on run 068b, with the report toolbar already showing.
+ASSEMBLING_TEXT = re.compile(r"putting the final report together|deeply analyzing and organizing", re.I)
+# The page chrome (side nav, conversation title). The finished report is read from its panel and never holds it.
+PAGE_CHROME = re.compile(r"Conversation with Gemini|side_navGemini")
+SOURCES_HEADING = re.compile(r"^#+\s*Sources & References \(\d+\)", re.M)
+
+
+def unfinished_reason(markdown):
+    """Why the extracted text is not a finished report, or None when it is one. Gemini shows the report
+    toolbar (Docs) before the report body exists, so the toolbar alone proves nothing (2026-12-19: five
+    runs saved 'Starting research...'; 2026-12-20: run 068b saved the plan and the link list)."""
     text = _ICON_LIGATURE.sub("", markdown or "").strip()
     text = re.sub(r"^progress_activity", "", text).strip()
     if not text:
-        return True
-    return "\n" not in text and bool(STARTING_TEXT.search(text) or re.search(r"(\.\.\.|\u2026)$", text))
+        return "empty"
+    if "\n" not in text and (STARTING_TEXT.search(text) or re.search(r"(\.\.\.|\u2026)$", text)):
+        return "progress caption"
+    if ASSEMBLING_TEXT.search(text):
+        return "Gemini is still assembling the report"
+    if PAGE_CHROME.search(markdown):
+        return "page chrome, not the report panel"
+    if SOURCES_HEADING.search(text) and not MD_LINK.search(SOURCES_HEADING.split(text)[0]):
+        return "source list without a cited report body"
+    return None
+
+
+def is_stub_report(markdown):
+    return unfinished_reason(markdown) is not None
 
 
 CONVERSATION_URL = re.compile(r"^https://gemini\.google\.com/app/([A-Za-z0-9_-]+)")
 
 # OBSERVED: the finished report body inside the immersive panel. The panel also holds the
-# thinking log and both source lists, which are not part of the report. Fallbacks are broad.
+# thinking log and both source lists, which are not part of the report. No whole-page fallback: `main` held the side nav and the plan (run 068b).
 REPORT_SELECTORS = ["deep-research-immersive-panel structured-content-container",
-                    "deep-research-immersive-panel", "main"]
+                    "deep-research-immersive-panel"]
 # OBSERVED: inline citations are <sup data-turn-source-index=N> (1-based) into this list.
 USED_SOURCES_SELECTOR = ".used-sources browse-web-item a"
 # OBSERVED 2026-11-29 on run fc71 (61 items): the panel's second list, headed "Sources browsed but not used".
@@ -922,7 +942,8 @@ class GeminiWebEngine(Engine):
             if not is_stub_report(raw.get("markdown")):
                 return dict(base, state="completed", markdown=raw.get("markdown", ""), consulted=raw.get("consulted", []))
             # The toolbar is up but the report is not: keep waiting rather than record a stub.
-            return dict(base, state="in_progress")
+            partial = "" if PAGE_CHROME.search(raw.get("markdown") or "") else (raw.get("markdown") or "")
+            return dict(base, state="in_progress", partial=partial)
         if FAILED_TEXT.search(snap) and not running:
             return dict(base, state="failed", reason="gemini reported a failure")
         if STARTING_TEXT.search(snap):
@@ -1335,6 +1356,8 @@ def execute_run(engine, question, cfg, runs_dir, delete_remote=False,
     if st == "completed" and is_stub_report(text):
         st = "failed"
         run["error"] = f"the saved report is a stub ({text.strip()[:60]!r}), not a report"
+    if st == "timeout" and raw.get("partial"):
+        run["partial_md"] = raw["partial"]  # the unfinished text, kept apart from report_md
     run.update(status=st, finished=now_iso(), usage=usage,
                report_md=text if st == "completed" else "",
                citations=cites if st == "completed" else [],

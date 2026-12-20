@@ -2217,6 +2217,59 @@ def test_a_stub_report_is_recorded_as_failed_never_completed(tmp_path):
     assert not (tmp_path / run["run_id"] / "report.md").exists()
 
 
+PLAN_STAGE = (FIX / "plan_stage_report.md").read_text()  # run 20261220T195649Z-068b, nav titles removed
+
+
+def test_plan_and_link_list_is_not_a_finished_report():
+    """#358: the capture is many lines, so the one-line stub test passed it."""
+    assert dr.is_stub_report(PLAN_STAGE)
+    panel_only = PLAN_STAGE.split("# Conversation with Gemini\n", 1)[1]  # no page chrome left
+    assert "assembling" in dr.unfinished_reason(panel_only)
+    no_caption = re.sub(r"[^\n]*putting the final report together[^\n]*", "", panel_only)
+    assert "source list" in dr.unfinished_reason(no_caption)
+    finished = json.loads((FIX / "agent_report_dom_result.json").read_text())["markdown"]
+    assert dr.unfinished_reason(finished) is None
+
+
+def test_whole_page_capture_with_side_nav_is_rejected():
+    assert "chrome" in dr.unfinished_reason("Gemini side_navGeminispark_outline\n\nbody [a](https://example.org/a)")
+    assert "main" not in dr.REPORT_SELECTORS
+
+
+def test_toolbar_with_plan_text_keeps_polling_and_keeps_the_partial():
+    eng = _done_engine([PLAN_STAGE.split("# Conversation with Gemini\n", 1)[1]])
+    raw = eng.poll("abc123def")
+    assert raw["state"] == "in_progress" and "Research question" in raw["partial"]
+    assert _done_engine([PLAN_STAGE]).poll("abc123def")["partial"] == ""  # chrome text is dropped
+
+
+def test_run_stuck_on_the_plan_ends_timeout_with_partial_text(tmp_path):
+    class Stuck(dr.GeminiWebEngine):
+        def start(self, q):
+            return "abc123def"
+
+        def poll(self, ident):
+            return {"state": "in_progress", "partial": "# Title\n\nthe plan"}
+    clk = Clock()
+    eng = Stuck(CFG, runner=FakeOrca(), sleep=clk.sleep, clock=clk.now)
+    run = dr.execute_run(eng, "q", CFG, tmp_path, sleep=clk.sleep, clock=clk.now, rng=lambda: 0.5)
+    assert run["status"] == "timeout" and run["report_md"] == "" and run["partial_md"] == "# Title\n\nthe plan"
+    assert not (tmp_path / run["run_id"] / "report.md").exists()
+
+
+def test_a_completed_state_with_the_plan_text_is_never_completed(tmp_path):
+    class Early(dr.GeminiWebEngine):
+        def start(self, q):
+            return "abc123def"
+
+        def poll(self, ident):
+            return {"state": "completed", "markdown": PLAN_STAGE, "consulted": []}
+    clk = Clock()
+    eng = Early(CFG, runner=FakeOrca(), sleep=clk.sleep, clock=clk.now)
+    run = dr.execute_run(eng, "q", CFG, tmp_path, sleep=clk.sleep, clock=clk.now, rng=lambda: 0.5)
+    assert run["status"] != "completed"
+
+
 # ---------------------------------------------------------------- claim topics
 
 TAGS = ["sim/horde", "audio", "ux"]
