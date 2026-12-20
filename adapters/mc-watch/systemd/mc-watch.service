@@ -1,0 +1,10 @@
+[Unit]
+Description=mc-watch Micro Center Denver stock and price scan (skips while PathOfExileSteam runs)
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=%h/projects/nervous-bus/adapters/mc-watch/mc-watch scan
+TimeoutStartSec=15min
+SyslogIdentifier=mc-watch

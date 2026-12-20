@@ -1,0 +1,11 @@
+[Unit]
+Description=mc-watch hourly, 8am to 9pm Mountain (Micro Center Denver hours)
+
+[Timer]
+OnCalendar=*-*-* 08..21:00:00 America/Denver
+RandomizedDelaySec=90
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
