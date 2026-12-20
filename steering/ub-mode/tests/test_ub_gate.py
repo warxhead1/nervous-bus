@@ -203,10 +203,24 @@ def test_a_parser_bundle_that_differs_from_the_pin_is_refused(monkeypatch):
     assert stop.value.code == 5
 
 
-def test_memory_cap_defaults_to_8g_and_can_be_turned_off(monkeypatch):
+def test_default_memory_cap_is_half_the_host_ram_with_an_8g_floor(tmp_path):
+    g = load_gate()
+
+    def host(kb):
+        f = tmp_path / f"meminfo{kb}"
+        f.write_text(f"MemTotal:       {kb} kB\nMemFree:        1 kB\n")
+        return str(f)
+    assert g.default_memory_max(host(64 * 1024 * 1024)) == "32768M"   # a 64 GB host fits a 28 GB link
+    assert g.default_memory_max(host(8 * 1024 * 1024)) == "8192M"     # a small host keeps the floor
+    assert g.default_memory_max(str(tmp_path / "absent")) == "8192M"
+    (tmp_path / "junk").write_text("nothing here")
+    assert g.default_memory_max(str(tmp_path / "junk")) == "8192M"
+
+
+def test_memory_cap_defaults_to_the_host_derived_value_and_can_be_turned_off(monkeypatch):
     g = load_gate()
     monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
-    assert g.memory_cap() == "8G"
+    assert g.memory_cap() == g.default_memory_max()
     monkeypatch.setenv("UB_GATE_MEMORY_MAX", "2G")
     assert g.memory_cap() == "2G"
     for off in ("off", "OFF", "infinity", ""):
@@ -239,7 +253,7 @@ def test_run_offline_goes_through_the_capped_scope(monkeypatch):
         return Done()
     monkeypatch.setattr(g.subprocess, "run", fake_run)
     assert g.run_offline(["mutator", "x.py"]) == 0
-    assert seen["argv"][:2] == ["systemd-run", "--user"] and "MemoryMax=8G" in seen["argv"]
+    assert seen["argv"][:2] == ["systemd-run", "--user"] and f"MemoryMax={g.default_memory_max()}" in seen["argv"]
     assert seen["argv"][-3:] == ["unshare", "mutator", "x.py"]
 
 
@@ -248,7 +262,7 @@ def test_capped_argv_runs_bare_without_a_scope_or_with_the_cap_off(monkeypatch, 
     monkeypatch.setattr(g, "scope_works", lambda cap: False)
     monkeypatch.delenv("UB_GATE_MEMORY_MAX", raising=False)
     assert g.capped_argv(["x"]) == ["x"]
-    assert "MemoryMax=8G" in capsys.readouterr().err
+    assert f"MemoryMax={g.default_memory_max()}" in capsys.readouterr().err
     monkeypatch.setattr(g, "scope_works", lambda cap: True)
     monkeypatch.setenv("UB_GATE_MEMORY_MAX", "off")
     assert g.capped_argv(["x"]) == ["x"]
@@ -294,7 +308,7 @@ def test_an_unparseable_cap_is_not_reported_as_active():
 def test_an_unparseable_cap_stops_the_run_instead_of_running_uncapped(monkeypatch):
     g = load_gate()
     monkeypatch.setenv("UB_GATE_MEMORY_MAX", "4GB")
-    monkeypatch.setattr(g, "scope_works", lambda cap="8G": cap == "8G")
+    monkeypatch.setattr(g, "scope_works", lambda cap=None: cap in (None, g.DEFAULT_MEMORY_MAX))
     with pytest.raises(SystemExit) as e:
         g.capped_argv(["true"])
     assert e.value.code == 2
