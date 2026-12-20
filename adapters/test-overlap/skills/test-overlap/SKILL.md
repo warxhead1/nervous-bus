@@ -30,7 +30,9 @@ never in the checkout. Run heavy passes in
   reports `confirmed` candidates and `refuted` ones (covered nothing new but killed a mutant
   alone). Its `precision` says how far to trust coverage alone in that repo.
 - Pick mutation targets from coverage: the files covered by the most tests per unit.
-- A Python cover run is about 2x the plain suite time. Go and Rust runs one process per test.
+- A Python cover run is about 2x the plain suite time. Go and Rust run one process per test, and
+  a Rust test also pays one `llvm-cov export` (2 to 25 s on a large binary). `--jobs N` runs N at
+  once. Per-test seconds then grow with load, so rank savings from a serial run.
 
 ## Gate step
 

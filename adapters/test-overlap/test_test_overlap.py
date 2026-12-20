@@ -213,6 +213,13 @@ class GoEndToEndTest(unittest.TestCase):
         self.assertEqual(rc, 0, chk)
         self.assertEqual(chk["new_tests"], 1)
         self.assertEqual([(w["test"], w["def"]) for w in chk["warnings"]], [(".::TestAbsZero", "more_test.go:5")])
+        # Parallel runs give each test its own profile, so the units match the serial run.
+        rc, out = self.cli("cover", "--jobs", "3", "--work", str(work / "w3"), "--out", str(work / "cov3.json"))
+        self.assertEqual(rc, 0, out)
+        par = json.loads((work / "cov3.json").read_text())["tests"]
+        self.assertEqual(sorted(par), [".::TestAbsBoth", ".::TestAbsNegative", ".::TestAbsZero"])
+        for t in (".::TestAbsBoth", ".::TestAbsNegative"):
+            self.assertEqual(par[t]["units"], cov["tests"][t]["units"], t)
         shutil.rmtree(work, ignore_errors=True)
 
 
