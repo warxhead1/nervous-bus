@@ -341,12 +341,14 @@ def py_coverage_path(python: str) -> str:
     probe = run([python, "-c", "import coverage,sys;print(coverage.__file__)"])
     if probe.returncode == 0:
         return ""
-    ver = run([python, "-c", "import sys;print('%d.%d'%sys.version_info[:2])"], check=True).stdout.strip()
-    tgt = CACHE / f"py{ver}"
-    if not (tgt / "coverage").exists():
+    exe, tag = run([python, "-c", "import sys,sysconfig;print(sys.executable);print(sysconfig.get_config_var('EXT_SUFFIX'))"],
+                   check=True).stdout.split()
+    tgt = CACHE / ("py" + re.sub(r"[^A-Za-z0-9]+", "-", tag).strip("-"))
+    if not list((tgt / "coverage").glob(f"tracer{tag}")):
         tgt.mkdir(parents=True, exist_ok=True)
         if shutil.which("uv"):
-            run(["uv", "pip", "install", "--python", python, "--target", str(tgt), "coverage>=7.10"], check=True)
+            # The interpreter's own path: a bare `python3` lets uv pick another version's wheel.
+            run(["uv", "pip", "install", "--python", exe, "--target", str(tgt), "coverage>=7.10"], check=True)
         else:
             run([python, "-m", "pip", "install", "--target", str(tgt), "coverage>=7.10"], check=True)
     return str(tgt)
@@ -360,11 +362,22 @@ def cover_python(root: Path, selectors: list[str], work: Path, test_filter: str 
     # before each test, and a child takes it as its static context.
     rc.write_text(f"[run]\ndata_file = {data}\nsource = {root}\nrelative_files = false\n"
                   "parallel = true\npatch = subprocess\ncontext = ${TEST_OVERLAP_CTX-}\n"
-                  f"omit =\n    */test_*.py\n    */*_test.py\n    */conftest.py\n    */tests/*\n")
+                  f"omit =\n    {work.resolve()}/*\n    */test_*.py\n    */*_test.py\n    */conftest.py\n    */tests/*\n")
     outcomes = work / "outcomes.jsonl"
     if outcomes.exists():
         outcomes.unlink()
-    pp = os.pathsep.join(p for p in (str(HERE), extra, os.environ.get("PYTHONPATH", "")) if p)
+    # A child Python gets the parent's config with its context already expanded, so sitecustomize
+    # starts coverage there (a --target install on PYTHONPATH skips coverage's .pth hook) and
+    # switches the child to the test id the plugin put in TEST_OVERLAP_CTX.
+    hook = work / "pyhook"
+    hook.mkdir(exist_ok=True)
+    (hook / "sitecustomize.py").write_text(
+        "import os\n"
+        "if os.getenv('COVERAGE_PROCESS_START') or os.getenv('COVERAGE_PROCESS_CONFIG'):\n"
+        "    try:\n        import coverage\n    except ImportError:\n        coverage = None\n"
+        "    if coverage:\n        coverage.process_startup()\n        cur = coverage.Coverage.current()\n"
+        "        ctx = os.getenv('TEST_OVERLAP_CTX')\n        if cur and ctx:\n            cur.switch_context(ctx)\n")
+    pp = os.pathsep.join(p for p in (str(HERE), extra, str(hook), os.environ.get("PYTHONPATH", "")) if p)
     env = dict(os.environ, PYTHONPATH=pp, TEST_OVERLAP_OUTCOMES=str(outcomes), TEST_OVERLAP_CONTEXTS="1")
     args = [python, "-m", "coverage", "run", f"--rcfile={rc}", "-m", "pytest", "-p", "testoverlap_pytest",
             "-p", "no:cacheprovider", "-q", *(["-k", test_filter] if test_filter else []), *(selectors or ["."])]
@@ -379,7 +392,7 @@ def cover_python(root: Path, selectors: list[str], work: Path, test_filter: str 
     keep = TestCodeFilter(root)
     per = defaultdict(set)
     for f, fd in cov.get("files", {}).items():
-        rel = os.path.relpath(f, root) if os.path.isabs(f) else f
+        rel = os.path.relpath(os.path.realpath(f), root) if os.path.isabs(f) else f
         if rel.startswith("..") or keep(rel, 0):
             continue
         for ln, ctxs in fd.get("contexts", {}).items():

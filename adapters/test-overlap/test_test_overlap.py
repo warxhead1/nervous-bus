@@ -193,5 +193,83 @@ class GoEndToEndTest(unittest.TestCase):
         shutil.rmtree(work, ignore_errors=True)
 
 
+@unittest.skipUnless(have("cargo") and have("git"), "cargo and git are needed")
+class RustEndToEndTest(unittest.TestCase):
+    """A crate whose `neg_only` test repeats part of `both_signs`, and whose binary a test runs."""
+
+    def test_cover_counts_lib_lines_and_leaves_out_the_test_module(self):
+        d = Path(tempfile.mkdtemp(prefix="to-rs-"))
+        try:
+            (d / "src").mkdir()
+            (d / "tests").mkdir()
+            (d / "Cargo.toml").write_text('[package]\nname = "absr"\nversion = "0.1.0"\nedition = "2021"\n')
+            (d / "src" / "lib.rs").write_text(
+                "pub fn abs(x: i64) -> i64 {\n    if x < 0 {\n        -x\n    } else {\n        x\n    }\n}\n\n"
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn both_signs() {\n        assert_eq!(super::abs(-2), 2);\n"
+                "        assert_eq!(super::abs(3), 3);\n    }\n    #[test]\n    fn neg_only() {\n"
+                "        assert_eq!(super::abs(-5), 5);\n    }\n}\n")
+            (d / "src" / "main.rs").write_text("fn main() {\n    println!(\"{}\", absr::abs(-1));\n}\n")
+            (d / "tests" / "cli.rs").write_text(
+                "#[test]\nfn runs_the_binary() {\n    let o = std::process::Command::new(env!(\"CARGO_BIN_EXE_absr\")).output().unwrap();\n"
+                "    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), \"1\");\n}\n")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+            work = d / "work"
+            p = subprocess.run([sys.executable, str(TOOL), "cover", "--lang", "rust", "--work", str(work),
+                                "--out", str(work / "cov.json")], cwd=d, capture_output=True, text=True, timeout=600)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr[-2000:])
+            cov = json.loads((work / "cov.json").read_text())
+            t = {k.split("::")[-1]: v for k, v in cov["tests"].items()}
+            self.assertEqual(sorted(t), ["both_signs", "neg_only", "runs_the_binary"])
+            self.assertTrue(all(u.startswith("src/") for v in t.values() for u in v["units"]))
+            self.assertIn("src/lib.rs:3", t["neg_only"]["units"])
+            self.assertNotIn("src/lib.rs:5", t["neg_only"]["units"])
+            self.assertIn("src/lib.rs:5", t["both_signs"]["units"])
+            self.assertFalse(any(int(u.rsplit(":", 1)[1]) >= 9 for u in t["both_signs"]["units"] if "lib.rs" in u))
+            self.assertIn("src/main.rs:2", t["runs_the_binary"]["units"])
+            rep = to.analyze(cov)
+            self.assertEqual(rep["removable_set"]["top"][0]["test"].split("::")[-1], "neg_only")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def coverage_ready():
+    try:
+        return to.py_coverage_path(sys.executable) is not None
+    except (RuntimeError, OSError):
+        return False
+
+
+@unittest.skipUnless(have("git") and coverage_ready(), "git and coverage.py (or a cached install) are needed")
+class PythonEndToEndTest(unittest.TestCase):
+    def test_cover_splits_lines_per_test_and_counts_a_child_python(self):
+        d = Path(tempfile.mkdtemp(prefix="to-py-"))
+        try:
+            (d / "pytest.ini").write_text("[pytest]\n")
+            (d / "absm.py").write_text("def absv(x):\n    if x < 0:\n        return -x\n    return x\n")
+            (d / "child.py").write_text("import absm\nprint(absm.absv(-1))\n")
+            (d / "test_absm.py").write_text(
+                "import subprocess, sys\nimport absm\n\n"
+                "def test_both():\n    assert absm.absv(-2) == 2 and absm.absv(3) == 3\n\n"
+                "def test_neg():\n    assert absm.absv(-5) == 5\n\n"
+                "def test_child():\n    out = subprocess.run([sys.executable, 'child.py'], capture_output=True, text=True).stdout\n"
+                "    assert out.strip() == '1'\n")
+            subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+            work = d / "work"
+            p = subprocess.run([sys.executable, str(TOOL), "cover", "--lang", "python", "--python", sys.executable,
+                                "--work", str(work), "--out", str(work / "cov.json")],
+                               cwd=d, capture_output=True, text=True, timeout=300)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr[-2000:])
+            cov = json.loads((work / "cov.json").read_text())
+            t = {k.split("::")[-1]: v for k, v in cov["tests"].items()}
+            self.assertEqual(sorted(t), ["test_both", "test_child", "test_neg"])
+            self.assertIn("absm.py:4", t["test_both"]["units"])
+            self.assertNotIn("absm.py:4", t["test_neg"]["units"])
+            self.assertIn("child.py:2", t["test_child"]["units"])
+            self.assertEqual(t["test_neg"]["def"], "test_absm.py:7")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
