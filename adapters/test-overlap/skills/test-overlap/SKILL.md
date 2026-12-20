@@ -29,6 +29,9 @@ never in the checkout. Run heavy passes in
   tests also make, is a removal candidate there. `overlap --mutation` folds the matrix in. It
   reports `confirmed` candidates and `refuted` ones (covered nothing new but killed a mutant
   alone). Its `precision` says how far to trust coverage alone in that repo.
+- **`confirmed.by_target`** gives each target file's confirmed seconds with its run's `mutants` and
+  `killed`. A test that kills nothing in its target's run counts as confirmed. When that run
+  killed only a few mutants, the confirmation is weak: forge's model.py had 4 mutants, 1 killed.
 - Pick mutation targets from coverage: the files covered by the most tests per unit.
 - A Python cover run is about 2x the plain suite time. Go and Rust run one process per test, and
   a Rust test also pays one `llvm-cov export` (2 to 25 s on a large binary). `--jobs N` runs N at
