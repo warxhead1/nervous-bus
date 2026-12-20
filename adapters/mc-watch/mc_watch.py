@@ -37,7 +37,7 @@ NERVOUS_BIN = os.environ.get("NERVOUS_BIN") or str(HERE.parents[1] / "sdk/shell/
 ORCA_SHIM = Path.home() / ".config/orca/linux-orca-cli-shim/orca"
 
 DEFAULT_WATCH = [
-    {"kind": "sku", "value": "691349", "label": "Ryzen 9 9950X3D"},
+    {"kind": "sku", "value": "691349", "query": "Ryzen 9 9950X3D"},
     {"kind": "query", "value": "Samsung 990 PRO 4TB"},
     {"kind": "query", "value": "Samsung 990 EVO Plus 4TB"},
     {"kind": "query", "value": "WD SN850X 4TB"},
@@ -452,8 +452,9 @@ def plan(watch):
     """(source label, url, follow, filter_sku) per page to load."""
     pages = []
     for w in watch:
-        label = w.get("label") or w["value"]
-        pages.append({"source": f"watch:{label}", "url": search_url(w["value"]), "follow": None,
+        label = w.get("label") or w.get("query") or w["value"]
+        # the site's search matches the printed SKU, not the data-id, so a SKU entry searches by its query
+        pages.append({"source": f"watch:{label}", "url": search_url(w.get("query") or w["value"]), "follow": None,
                       "only_sku": w["value"] if w["kind"] == "sku" else None})
     for d in DEAL_PAGES:
         pages.append({"source": d["name"], "url": with_store(d["url"], d.get("rpp")), "follow": d.get("follow"),
@@ -549,6 +550,10 @@ def cmd_watch(a, store):
         pass
     elif a.action == "add":
         entry = {"kind": "sku" if a.sku else "query", "value": a.value}
+        if a.sku:
+            if not a.query:
+                raise McError("watch add --sku needs --query, the search words that list the item", 2)
+            entry["query"] = a.query
         if a.label:
             entry["label"] = a.label
         if entry not in w:
@@ -588,6 +593,7 @@ def main(argv=None):
     w.add_argument("action", choices=["add", "rm", "list"])
     w.add_argument("value", nargs="?")
     w.add_argument("--sku", action="store_true", help="the value is a SKU (the data-id on the results page)")
+    w.add_argument("--query", help="with --sku: the search words that list the item")
     w.add_argument("--label")
     a = ap.parse_args(argv)
     if a.cmd == "watch" and a.action != "list" and not a.value:

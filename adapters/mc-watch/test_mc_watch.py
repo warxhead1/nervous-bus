@@ -117,7 +117,7 @@ def page(*rows):
 @pytest.fixture
 def store(tmp_path):
     s = mc.Store(tmp_path / "mc")
-    s.save_watchlist([{"kind": "sku", "value": "691349"}, {"kind": "query", "value": "990 pro"}])
+    s.save_watchlist([{"kind": "sku", "value": "691349", "query": "9950x3d"}, {"kind": "query", "value": "990 pro"}])
     return s
 
 
@@ -129,7 +129,7 @@ def run_scan(store, orca, published, **kw):
 
 def test_scan_baseline_then_changes_one_tab(store):
     pub = []
-    pages = {"Ntt=691349": page(row("691349", 559.99, 25, text="25+ IN STOCK"), row("7", 1, 1)),
+    pages = {"Ntt=9950x3d": page(row("691349", 559.99, 25, text="25+ IN STOCK"), row("7", 1, 1)),
              "Ntt=990": page(row("11", 300, 0)),
              "Top+Deals": page(row("21", 90, 3)), "Specials": "", "clearance-outlet": ""}
     orca = FakeOrca(pages)
@@ -141,7 +141,7 @@ def test_scan_baseline_then_changes_one_tab(store):
     assert len(creates) == 1 and len(closes) == 1 and r1["page_loads"] == r1["pages"]
     assert len(store.snap.read_text().splitlines()) == 3
 
-    pages["Ntt=691349"] = page(row("691349", 499.99, 25, text="25+ IN STOCK"))
+    pages["Ntt=9950x3d"] = page(row("691349", 499.99, 25, text="25+ IN STOCK"))
     pages["Ntt=990"] = page(row("11", 300, 2))
     pages["Top+Deals"] = page(row("21", 90, 3), row("22", 40, 9))
     orca2 = FakeOrca(pages)
@@ -190,9 +190,10 @@ def test_page_error_is_reported_and_tab_closed(store):
 
 def test_watch_add_rm_and_show(store, capsys):
     mc.main(["--home", str(store.root), "watch", "add", "RTX 5090"])
-    mc.main(["--home", str(store.root), "watch", "add", "123456", "--sku", "--label", "thing"])
+    mc.main(["--home", str(store.root), "watch", "add", "123456", "--sku", "--query", "thing q", "--label", "thing"])
     w = store.watchlist()
-    assert {"kind": "query", "value": "RTX 5090"} in w and {"kind": "sku", "value": "123456", "label": "thing"} in w
+    assert {"kind": "query", "value": "RTX 5090"} in w and {"kind": "sku", "value": "123456", "query": "thing q", "label": "thing"} in w
+    assert mc.main(["--home", str(store.root), "watch", "add", "5", "--sku"]) == 2
     assert mc.main(["--home", str(store.root), "watch", "rm", "rtx 5090"]) == 0
     assert mc.main(["--home", str(store.root), "watch", "rm", "nope"]) == 1
     store.commit([row("1", 5, 3), row("2", 6, 0)], {})
@@ -207,5 +208,5 @@ def test_plan_covers_watch_and_deal_pages():
     srcs = [p["source"] for p in pages]
     assert "top-deals" in srcs and "specials" in srcs and "clearance" in srcs
     assert all("storeid=181" in p["url"] for p in pages)
-    assert pages[0]["only_sku"] == "691349"
+    assert pages[0]["only_sku"] == "691349" and "Ntt=Ryzen+9+9950X3D" in pages[0]["url"]
     assert len(mc.DEFAULT_WATCH) == 8

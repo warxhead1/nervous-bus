@@ -11,7 +11,7 @@ Micro Center has no public API and plain HTTP gets a 403, so `mc-watch` loads pa
 |---|---|
 | What is on the shelf for X | `mc-watch show "990 pro"` (`--in-stock`, `--limit N`) |
 | Scan now | `mc-watch scan` (`--force` skips the hourly cap, `--no-publish`, `--only top-deals`) |
-| Edit the watchlist | `mc-watch watch add "RTX 5090"`, `watch add 691349 --sku --label "9950X3D"`, `watch rm "RTX 5090"`, `watch list` |
+| Edit the watchlist | `mc-watch watch add "RTX 5090"`, `watch add 691349 --sku --query "Ryzen 9 9950X3D"` (the site searches the printed SKU, so a SKU entry needs the words that list it), `watch rm "RTX 5090"`, `watch list` |
 
 `scan` writes every row it sees to `snapshots.jsonl` (sku, name, price, was, stock, stock_text, source, url, ts) and the newest row per SKU to `latest.json`, both under `/home/eric/data2/mc-watch/` (`$MC_WATCH_HOME` or `--home` overrides). It prints the changes against the last scan: `new_deal`, `new_watch`, `price_drop`, `price_rise`, `restock`, `sold_out`, `stock_change`. A source seen for the first time only sets its baseline.
 
