@@ -1197,8 +1197,15 @@ class GeminiWebEngine(Engine):
                 path = Path(self.browser.download(item, dest))
                 break
             except DrError as e:
-                if "browser_stale_ref" not in str(e) or attempt == 2:
+                covered = re.search(r"is covered by <(img(?:\.[\w-]+)+)", str(e))
+                if attempt == 2 or not (covered or "browser_stale_ref" in str(e)):
                     raise
+                if covered:
+                    # 2026-12-21: the generated image sits above its own open menu, so Orca's hit test
+                    # refuses the Download click. Let pointer input pass through that image and retry.
+                    self.browser.eval("document.querySelectorAll(%s).forEach(function(e){e.style.pointerEvents='none';})"
+                                      % json.dumps(covered.group(1)))
+                    self._settle(self.browser.snapshot())
         if not path.is_file() or not path.stat().st_size:
             raise DrError(f"the download left no file at {path}", EXIT_API)
         return path
