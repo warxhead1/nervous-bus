@@ -1766,7 +1766,8 @@ def test_image_labels_live_only_in_the_ui_table():
     src = (HERE / "dr.py").read_text()
     body = src.split("def image_start")[1].split("\nMD_LINK =")[0]
     for label in ('"Create image"', "Nano Banana", '"Download"', '"More options"', '"Aspect ratio',
-                  '"Show thinking steps"', '"Close sidebar"', "AI generated", "Deselect Images"):
+                  '"Show thinking steps"', '"Close sidebar"', "AI generated", "Deselect Images",
+                  '"Upload files"', '"Remove '):
         assert label not in body, label
 
 
@@ -1987,6 +1988,151 @@ def test_image_info_reads_each_format_and_rejects_others():
     assert dr.final_image_path(Path("a.png"), "jpeg") == Path("a.jpg")
     assert dr.final_image_path(Path("a.jpeg"), "jpeg") == Path("a.jpeg")
     assert dr.final_image_path(Path("a.png"), "png") == Path("a.png")
+
+
+class FakeRefImage(FakeImage):
+    """Extends FakeImage with the tools-menu Upload files item, progressbars, and attached chips."""
+
+    FLOW = {
+        **FakeImage.FLOW,
+        ("image_composer", r"^Upload & tools"): "image_tools_menu",
+    }
+
+    def __init__(self, upload_polls=1, drop_chips=(), stuck_upload=False, **kw):
+        super().__init__(**kw)
+        self.upload_polls, self.drop_chips, self.stuck_upload = upload_polls, set(drop_chips), stuck_upload
+        self.uploads, self.attached_names = [], []
+
+    def __call__(self, args):
+        if args[0] == "upload":
+            self.calls.append(list(args))
+            assert self.phase == "image_tools_menu", self.phase
+            ref = args[args.index("--element") + 1]
+            assert ref == "@e32"  # Upload files menuitem in image_tools_menu.txt
+            files = args[args.index("--files") + 1].split(",")
+            self.uploads.append(files)
+            self.attached_names = [Path(f).name for f in files]
+            self.phase = "image_composer"
+            return json.dumps({"ok": True, "result": {"uploaded": len(files)}})
+        return super().__call__(args)
+
+    def _snapshot(self):
+        s = super()._snapshot()
+        if self.phase == "image_composer" and self.attached_names:
+            in_flight = self.stuck_upload or self.upload_polls > 0
+            if self.upload_polls > 0:
+                self.upload_polls -= 1
+            chips = ['  - list "Attached files"']
+            for i, name in enumerate(self.attached_names):
+                if name in self.drop_chips:
+                    continue
+                chips.append(f'    - listitem [level=1]')
+                chips.append(f'      - button "{name}" [ref=e80{i}]')
+                chips.append(f'      - button "Remove {name}" [ref=e81{i}]')
+                if in_flight:
+                    chips.append(f'      - progressbar "Uploading {name}": 0')
+            s += "\n" + "\n".join(chips) + "\n"
+        return s
+
+
+def test_image_ref_cli_wiring_and_validation(tmp_path, capsys):
+    import hashlib
+    r1 = tmp_path / "ref_a.png"
+    r2 = tmp_path / "ref_b.png"
+    r1.write_bytes(fake_jpeg(64, 64))
+    r2.write_bytes(fake_jpeg(32, 32))
+    parsed = dr.build_parser().parse_args(["image", "study", "--out", "o.png", "--ref", str(r1), "--ref", str(r2)])
+    assert parsed.ref == [str(r1), str(r2)]
+
+    fake = FakeRefImage(upload_polls=1)
+    rc = dr.main(["--runs-dir", str(tmp_path / "runs"), "image", IMG_PROMPT,
+                  "--ref", str(r1), "--ref", str(r2), "--out", str(tmp_path / "out.png"), "--aspect", "16:9"],
+                 runner=fake, lint=lambda q: [])
+    out = json.loads(capsys.readouterr().out)
+    want_refs = [
+        {"path": str(r1.resolve()), "sha256": hashlib.sha256(r1.read_bytes()).hexdigest()},
+        {"path": str(r2.resolve()), "sha256": hashlib.sha256(r2.read_bytes()).hexdigest()},
+    ]
+    assert rc == 0 and out["status"] == "completed" and out["model_ok"] is True
+    assert out["refs"] == want_refs
+    assert fake.uploads == [[str(r1.resolve()), str(r2.resolve())]]
+    rec = json.loads((tmp_path / "runs" / out["run_id"] / "run.json").read_text())
+    assert rec["refs"] == want_refs
+    side = json.loads(Path(out["images"][0]["sidecar"]).read_text())
+    assert side["refs"] == want_refs
+
+    # Validation fails with EXIT_USAGE before opening any browser tab.
+    too_many = FakeRefImage()
+    args_15 = ["image", "x", "--out", str(tmp_path / "many.png")]
+    for _ in range(15):
+        args_15 += ["--ref", str(r1)]
+    assert dr.main(args_15, runner=too_many, lint=lambda q: []) == dr.EXIT_USAGE
+    assert too_many.calls == []
+
+    missing = FakeRefImage()
+    assert dr.main(["image", "x", "--out", str(tmp_path / "m.png"), "--ref", str(tmp_path / "nope.png")],
+                   runner=missing, lint=lambda q: []) == dr.EXIT_USAGE
+    assert missing.calls == []
+
+
+def test_image_ref_fails_clearly_when_chip_missing_or_uploading_stalls(tmp_path):
+    r1 = tmp_path / "a.png"
+    r2 = tmp_path / "b.png"
+    r1.write_bytes(fake_jpeg(16, 16))
+    r2.write_bytes(fake_jpeg(16, 16))
+
+    eng, _ = image_engine(tmp_path, FakeRefImage(upload_polls=0, drop_chips={"b.png"}))
+    with pytest.raises(dr.DrError, match=r"missing thumbnail chip for: b\.png") as e:
+        dr.execute_image(eng, IMG_PROMPT, tmp_path / "drop.png", CFG, tmp_path / "runs", refs=[r1, r2])
+    assert e.value.code == dr.EXIT_API
+
+    eng2, _ = image_engine(tmp_path, FakeRefImage(stuck_upload=True))
+    with pytest.raises(dr.DrError, match=r"still uploading: Uploading a\.png") as e2:
+        dr.execute_image(eng2, IMG_PROMPT, tmp_path / "stuck.png", CFG, tmp_path / "runs", refs=[r1])
+    assert e2.value.code == dr.EXIT_API
+
+
+def test_image_ref_with_n_keeps_refs_in_one_conversation(tmp_path):
+    class TwoRef(FakeRefImage):
+        refilled = False
+
+        def __call__(self, args):
+            if args[0] == "fill" and self.sends:
+                self.calls.append(list(args))
+                self.refilled = True
+                return json.dumps({"ok": True, "result": {}})
+            if args[0] == "click" and args[2] == "@e901":
+                self.calls.append(list(args))
+                self.phase = "image_more_menu"
+                return json.dumps({"ok": True, "result": {}})
+            return super().__call__(args)
+
+        def _snapshot(self):
+            s = super()._snapshot()
+            if self.phase == "image_done" and self.refilled:
+                s += '\n- button "Send message" [ref=e147]\n'
+            if self.sends >= 2 and self.phase != "image_generating":
+                s = s.replace('button ", AI generated" [ref=e183]',
+                              'button ", AI generated" [ref=e183]\n- button ", AI generated" [ref=e900]')
+                s = s.replace('button "More options" [expanded=false, ref=e185]',
+                              'button "More options" [expanded=false, ref=e185]\n'
+                              '- button "More options" [expanded=false, ref=e901]')
+            return s
+
+        def _click(self, ref):
+            if self.phase == "image_done" and self.refilled and ref == "@e147":
+                self.phase, self.sends, self.refilled, self.generating_polls = "image_generating", self.sends + 1, False, 1
+                return
+            super()._click(ref)
+
+    ref = tmp_path / "sheet.png"
+    ref.write_bytes(fake_jpeg(32, 32))
+    fake = TwoRef(upload_polls=0)
+    eng, _ = image_engine(tmp_path, fake)
+    run = dr.execute_image(eng, IMG_PROMPT, tmp_path / "multi.png", CFG, tmp_path / "runs", n=2, refs=[ref])
+    assert run["status"] == "completed" and fake.sends == 2 and len(fake.uploads) == 1
+    assert len([c for c in fake.calls if c[:2] == ["tab", "create"]]) == 1 and fake.tabs_open == 0
+    assert json.loads((tmp_path / "multi-2.jpg.json").read_text())["refs"] == run["refs"]
 
 
 # ------------------------------------------------------------ 2026-12-19 agent layout

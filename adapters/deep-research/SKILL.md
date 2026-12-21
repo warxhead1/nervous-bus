@@ -14,7 +14,7 @@ Run `dr` from `adapters/deep-research/`. JSON on stdout, errors on stderr, `dr <
 | File it in the vault | `dr sink kb <run_id> --project <p>` |
 | What did runs cost | `dr cost` |
 | Feed a Gemini Notebook | `dr notebook <run_id>` (after audit) |
-| Make an image (Nano Banana 3) | `dr image "<prompt>" --out art.png [--aspect 16:9]` |
+| Make an image (Nano Banana 3) | `dr image "<prompt>" --out art.png [--aspect 16:9] [--ref FILE ...]` |
 
 Rules:
 
@@ -24,4 +24,4 @@ Rules:
 - Always `dr audit` before `dr sink kb`. Link resolution is not verification: CONFIRMED means a judge found the claim on the fetched page.
 - `dr sink kb` writes `status: inbox`, `confidence <= 0.4`, `needs_human_review: true`. It refuses when `kb ingest --help` has no `--tier`. Never promote without `kb vet`.
 - Judge failures count as UNREACHABLE, never CONFIRMED.
-- `dr image` saves the full-size download and `<file>.json` provenance. Exit 1 means the UI named another model, and exit 7 means Gemini replied without an image.
+- `dr image` saves the full-size download and `<file>.json` provenance. Pass `--ref FILE` (repeatable, up to 14) to attach reference images before sending; `--n > 1` keeps those refs in the same conversation. Exit 1 means the UI named another model, and exit 7 means Gemini replied without an image.

@@ -160,6 +160,11 @@ UI = {
     "create_image": ("menuitemcheckbox", r"^Create images?$"),
     # the composer chip while the image tool is on.
     "image_on": ("button", r"^Deselect (Create )?[Ii]mages?$"),
+    # reference image upload (observed 2026-12-21): top item of the tools menu; each attached file
+    # shows a "Remove <filename>" chip in "Attached files" and a progressbar while still uploading.
+    "upload_files": ("menuitem", r"^Upload files\b"),
+    "attached_chip": ("button", r"^Remove (.+)$"),
+    "uploading": ("progressbar", r"^Uploading\b"),
     # appears only once the prompt box holds text; its label gains ", 16:9" once a ratio is picked.
     "aspect": ("button", r"^Aspect ratio\b"),
     # one item per ratio in the aspect menu; %s is the escaped ratio.
@@ -182,6 +187,7 @@ UI = {
     "image_model": r"^Nano Banana 3\b",
 }
 ASPECTS = ("1:1", "9:16", "3:4", "4:3", "16:9")
+MAX_REFS = 14
 
 # Gemini Notebook, inside gemini.google.com (observed 2026-11-26). notebook.google.com is not used.
 NOTEBOOK_BASE = "https://gemini.google.com"
@@ -471,6 +477,36 @@ def aspect_label(snapshot):
     return next((n for r, n, _ in parse_snapshot(snapshot) if r == role and re.search(pat, n)), None)
 
 
+def attached_chips(snapshot):
+    """Filenames of attached reference chips shown on the composer."""
+    role, pat = UI["attached_chip"]
+    out = []
+    for r, name in _nodes(snapshot):
+        if r == role:
+            m = re.search(pat, name)
+            if m:
+                out.append(m.group(1))
+    return out
+
+
+def uploading_files(snapshot):
+    """Labels of in-flight upload progress indicators on the composer."""
+    role, pat = UI["uploading"]
+    return [name for r, name in _nodes(snapshot) if r == role and re.search(pat, name)]
+
+
+def missing_ref_chips(snapshot, expected_names):
+    """Expected filenames that do not yet have a matching attachment chip on the composer."""
+    have = list(attached_chips(snapshot))
+    missing = []
+    for name in expected_names:
+        if name in have:
+            have.remove(name)
+        else:
+            missing.append(name)
+    return missing
+
+
 def image_info(data):
     """(format, width, height) of PNG, JPEG, WebP or GIF bytes. Raises DrError on anything else."""
     import struct
@@ -573,6 +609,14 @@ class OrcaBrowser:
 
     def fill(self, ref, value):
         self._json(["fill", "--element", ref, "--value", value] + self._p())
+
+    def upload(self, ref, files):
+        """Attach `files` through a file input or picker button `ref`. Returns the count Orca reports."""
+        paths = [str(Path(f).resolve()) for f in files]
+        if any("," in p for p in paths):
+            raise DrError("reference image paths cannot contain commas", EXIT_USAGE)
+        res = self._json(["upload", "--element", ref, "--files", ",".join(paths)] + self._p())
+        return res.get("uploaded") if isinstance(res, dict) else None
 
     def download(self, ref, path):
         """Click `ref` (a download control) and save the file it starts to `path`. Returns the saved path."""
@@ -983,11 +1027,11 @@ class GeminiWebEngine(Engine):
 
     # ------------------------------------------------------------ images (`dr image`)
 
-    def image_start(self, prompt, aspect=None):
-        """Open a tab, turn on the image tool, type the prompt, pick the ratio and send. Setup is retried
-        once in a fresh tab like start(); nothing is retried from the send click on."""
+    def image_start(self, prompt, aspect=None, refs=()):
+        """Open a tab, turn on the image tool, attach any refs, type the prompt, pick the ratio and send.
+        Setup is retried once in a fresh tab like start(); nothing is retried from the send click on."""
         def go():
-            snap = self._image_setup(prompt, aspect)
+            snap = self._image_setup(prompt, aspect, refs)
             self._step = "send"
             self._sent = True
             return self._send(snap)
@@ -1003,7 +1047,7 @@ class GeminiWebEngine(Engine):
         self._step = "send"
         self._click_until(snap, "send", lambda s: bool(find_ref(s, "running") or not prompt_text(s)))
 
-    def _image_setup(self, prompt, aspect):
+    def _image_setup(self, prompt, aspect, refs=()):
         b = self.browser
         b.open(GEMINI_URL)
         self._step = "prompt box"
@@ -1022,7 +1066,52 @@ class GeminiWebEngine(Engine):
                                           prepare=self._reopen("create_image", "image_on"),
                                           already=lambda s: is_checked(s, "create_image"))
                         or self._until("image_on", "the image-tool chip (the image tool is not selected)"))
+        if refs:
+            snap = self._attach_refs(snap, refs)
         return self._fill_image_prompt(snap, prompt, aspect)
+
+    def _attach_refs(self, snap, refs):
+        """Attach reference images through the tools menu upload entry and wait until every upload has
+        a finished thumbnail chip and no progress indicator remains."""
+        paths = [Path(r).resolve() for r in refs]
+        self._step = "upload menu"
+        if not find_ref(snap, "upload_files"):
+            snap = self._open_tools_menu(snap, "upload_files")
+        snap = self._settle(snap)
+        upload_ref = find_ref(snap, "upload_files")
+        if not upload_ref:
+            raise DrError("the upload menu entry is not on the page", EXIT_API)
+        self._step = "upload"
+        uploaded = self.browser.upload(upload_ref, paths)
+        if uploaded is not None and uploaded != len(paths):
+            raise DrError(f"expected to upload {len(paths)} reference image(s), browser reported {uploaded}", EXIT_API)
+        self._step = "upload verify"
+        expected = [p.name for p in paths]
+
+        def ready():
+            s = self.browser.snapshot()
+            if find_ref(s, "signed_out") and not find_ref(s, "prompt"):
+                raise DrError(SIGNED_OUT, EXIT_LOGIN)
+            if uploading_files(s) or missing_ref_chips(s, expected):
+                return None
+            return s
+
+        try:
+            return wait_for(ready, self.step_timeout, self.sleep, self.clock, interval=1.0,
+                            what="reference image uploads to finish")
+        except DrError as e:
+            if e.code == EXIT_LOGIN:
+                raise
+            last = self.browser.last_snapshot
+            in_flight = uploading_files(last)
+            missing = missing_ref_chips(last, expected)
+            detail = []
+            if in_flight:
+                detail.append("still uploading: " + ", ".join(in_flight))
+            if missing:
+                detail.append("missing thumbnail chip for: " + ", ".join(missing))
+            suffix = f" ({'; '.join(detail)})" if detail else ""
+            raise DrError(f"reference image upload did not finish{suffix}", e.code) from None
 
     def _fill_image_prompt(self, snap, prompt, aspect):
         """Type the prompt, then pick the ratio (its button appears only once the box holds text).
@@ -1156,9 +1245,30 @@ def final_image_path(path, fmt):
     return path if path.suffix.lower() in ok else path.with_suffix(IMAGE_SUFFIX[fmt])
 
 
-def execute_image(engine, prompt, out, cfg, runs_dir, aspect=None, n=1, log=lambda m: None):
+def prepare_refs(refs):
+    """Validate --ref files (at most MAX_REFS existing non-empty files) and return ([Path], [{path, sha256}])."""
+    refs = list(refs or ())
+    if len(refs) > MAX_REFS:
+        raise DrError(f"at most {MAX_REFS} reference images allowed (got {len(refs)})", EXIT_USAGE)
+    paths, records = [], []
+    for ref in refs:
+        p = Path(ref).resolve()
+        if not p.is_file():
+            raise DrError(f"reference image not found: {ref}", EXIT_USAGE)
+        data = p.read_bytes()
+        if not data:
+            raise DrError(f"reference image is empty: {ref}", EXIT_USAGE)
+        if "," in str(p):
+            raise DrError(f"reference image path cannot contain a comma: {p}", EXIT_USAGE)
+        paths.append(p)
+        records.append({"path": str(p), "sha256": hashlib.sha256(data).hexdigest()})
+    return paths, records
+
+
+def execute_image(engine, prompt, out, cfg, runs_dir, aspect=None, n=1, log=lambda m: None, refs=()):
     """Make n images, save each full-size file with a provenance sidecar `<file>.json`, and keep a run
     record under the runs dir. Returns the run record."""
+    ref_paths, ref_records = prepare_refs(refs)
     targets = image_targets(out, n)
     for t in targets:
         taken = [p for p in {t} | {t.with_suffix(s) for s in (".png", ".jpg", ".jpeg", ".webp", ".gif")} if p.exists()]
@@ -1168,11 +1278,11 @@ def execute_image(engine, prompt, out, cfg, runs_dir, aspect=None, n=1, log=lamb
     run_id = new_run_id()
     rdir = run_path(runs_dir, run_id)
     started = now_iso()
-    cid = engine.image_start(prompt, aspect)
+    cid = engine.image_start(prompt, aspect, refs=ref_paths)
     url = f"{GEMINI_URL}/{cid}"
     run = {"run_id": run_id, "kind": "image", "question": prompt, "engine": engine.name,
            "agent": "gemini-web-image", "interaction_id": cid, "conversation_url": url, "aspect": aspect,
-           "n": n, "started": started, "finished": None, "status": "in_progress", "usage": {},
+           "n": n, "refs": ref_records, "started": started, "finished": None, "status": "in_progress", "usage": {},
            "cost_estimate": None, "raw_path": "", "report_md": "", "citations": [], "images": []}
     write_json(rdir / "run.json", run)  # conversation id persisted before waiting
     try:
@@ -1194,7 +1304,7 @@ def execute_image(engine, prompt, out, cfg, runs_dir, aspect=None, n=1, log=lamb
             sidecar = {"prompt": prompt, "model_label": label, "model_label_source": source,
                        "conversation_id": cid, "conversation_url": url, "created": now_iso(),
                        "width": w, "height": h, "format": fmt, "bytes": len(data),
-                       "sha256": hashlib.sha256(data).hexdigest(), "aspect": aspect,
+                       "sha256": hashlib.sha256(data).hexdigest(), "aspect": aspect, "refs": ref_records,
                        "run_id": run_id, "engine": engine.name, "index": i + 1}
             write_json(Path(str(final) + ".json"), sidecar)
             run["images"].append({"path": str(final), "sidecar": str(final) + ".json", "width": w, "height": h,
@@ -2133,6 +2243,8 @@ def build_parser():
     im.add_argument("--prompt-file")
     im.add_argument("--out", required=True, help="image file; its suffix follows the format Gemini sends")
     im.add_argument("--aspect", choices=ASPECTS, help="aspect ratio; default is Gemini's own choice")
+    im.add_argument("--ref", action="append", default=[], metavar="FILE",
+                    help=f"reference image to attach before sending (repeatable, up to {MAX_REFS})")
     im.add_argument("--n", type=int, default=1, help="images to make (one prompt each, same conversation); "
                     "more than one saves <stem>-1, <stem>-2, ...")
     return ap
@@ -2190,9 +2302,9 @@ def main(argv=None, runner=None, lint=outbound_terms):
             if hits:
                 raise DrError(f"prompt contains crucible registry terms: {', '.join(map(str, hits))}", EXIT_FAIL)
             eng = GeminiWebEngine(cfg, runner=runner, runs_dir=runs_dir)
-            run = execute_image(eng, p.strip(), Path(args.out), cfg, runs_dir, args.aspect, args.n, log=log)
+            run = execute_image(eng, p.strip(), Path(args.out), cfg, runs_dir, args.aspect, args.n, log=log, refs=args.ref)
             print(json.dumps({k: run.get(k) for k in ("run_id", "status", "model_label", "model_ok",
-                                                      "conversation_url", "images")}))
+                                                      "conversation_url", "images", "refs")}))
             if run["model_ok"] is None:
                 log("dr: the UI did not name the model for this image (see model_label in the sidecar)")
             return EXIT_FAIL if run["model_ok"] is False else EXIT_OK
