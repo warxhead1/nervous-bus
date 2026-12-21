@@ -497,11 +497,12 @@ def uploading_files(snapshot):
 
 def missing_ref_chips(snapshot, expected_names):
     """Expected filenames that do not yet have a matching attachment chip on the composer."""
-    have = list(attached_chips(snapshot))
+    # Gemini re-encodes uploads and relabels the chip (fight.png shows as "Remove fight.jpg"), so match stems.
+    have = [Path(n).stem for n in attached_chips(snapshot)]
     missing = []
     for name in expected_names:
-        if name in have:
-            have.remove(name)
+        if Path(name).stem in have:
+            have.remove(Path(name).stem)
         else:
             missing.append(name)
     return missing
@@ -1075,9 +1076,11 @@ class GeminiWebEngine(Engine):
         a finished thumbnail chip and no progress indicator remains."""
         paths = [Path(r).resolve() for r in refs]
         self._step = "upload menu"
-        if not find_ref(snap, "upload_files"):
-            snap = self._open_tools_menu(snap, "upload_files")
+        # The image-tool click leaves the tools menu closing: an upload entry seen mid-close is gone
+        # once the menu settles, so settle before trusting it and reopen the menu when it vanished.
         snap = self._settle(snap)
+        if not find_ref(snap, "upload_files"):
+            snap = self._settle(self._open_tools_menu(snap, "upload_files"))
         upload_ref = find_ref(snap, "upload_files")
         if not upload_ref:
             raise DrError("the upload menu entry is not on the page", EXIT_API)
