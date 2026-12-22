@@ -89,3 +89,12 @@ def test_the_hook_is_quiet_without_a_named_trunk_and_never_fails(tmp_path):
     assert out["hookEventName"] == "SubagentStart" and "lane-b" in out["additionalContext"]
     sh(g.main, "git", "config", "--unset", "grove.trunk")
     assert g(g.a, "near", "--hook", stdin=event) == g(g.a, "near", "--hook", stdin="{") == ""
+
+
+def test_a_file_that_the_trunk_dropped_too_is_no_unsaved_work(tmp_path):
+    g = Grove(tmp_path)
+    for w in (g.a, g.b):
+        (w / "ground.txt").unlink()
+    assert [b["dirty"] for b in json.loads(g(g.main, "near"))["beside"]] == [1, 1]
+    sh(g.main, "git", "rm", "-q", "ground.txt"); sh(g.main, "git", "commit", "-qm", "not tracked any more")
+    assert json.loads(g(g.main, "near"))["beside"] == []  # nothing of their own is left

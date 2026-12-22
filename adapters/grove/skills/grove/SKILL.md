@@ -17,7 +17,7 @@ A repository takes part once it names its trunk:
 1. **Start:** `grove near --text`. A hook already gives this to Claude sessions and subagents. Codex and Neon run it themselves.
    - A branch that changes the same file as you is a merge conflict to avoid now. Agree with it, or take the other part of the work first.
    - A known fault has a fix or a way round. Use it, and do not investigate it again.
-   - "Fixed on the trunk" means merge the trunk before you go on.
+   - Under "Fixed", merge the trunk before you go on when the line names one of its commits. The other lines are live already.
 2. **Before you write a helper script,** look under "Ready to use" in the same output.
 3. **When something shared costs you time,** hand it up once and go on with your own work:
 
@@ -37,7 +37,7 @@ Run `grove trunk --text` after each landing wave and before each dispatch. Then 
 3. **A script that three lanes wrote** becomes one tool in the repository, or a flag on a tool that exists.
 4. **A file that several open branches change** is overgrowth. Land one of them now and let the others merge it, or split the file.
 5. **Prune:** `git worktree remove` for merged, clean and idle branches. Protect one that only looks idle with `git worktree lock`. Finish or drop what is unmerged and older than a day.
-6. **Settle** each thing you took in: `grove settle les_… --by "commit abc1234"`. From then on `near` announces it to every branch that lacks the commit.
+6. **Settle** each thing you took in: `grove settle les_… --by "commit abc1234"`. From then on `near` announces it to every branch that lacks the commit. A rule, or a fix in another repository, is announced for one day.
 
 Start new branches from the trunk after that, so they inherit the fix.
 

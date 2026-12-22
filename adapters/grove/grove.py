@@ -40,6 +40,7 @@ STALE_S = 24 * 3600            # unmerged and untouched for this long: finish it
 MIN_WAIT_S = 60                # a shorter wait is not worth a line
 MIN_REPEATS = 2                # branches that must hit a fault before it counts as shared
 MIN_TOOL_REPEATS = 3
+ROWS = 12                      # lines per list in the text form of `trunk`
 NAMES = 4                      # names per line in the text form
 FRESH_S = 300                  # a hook reads the last look at the branches, and an older one starts a new look behind it
 SAYS_LITTLE = re.compile(r"^(?:\w*(?:Error|Exception)\W*|error\W*|No such file or directory)$")
@@ -82,7 +83,10 @@ def branch(path: Path, trunk: str, now: float, locked=False) -> dict:
     head = git(path, "log", "-1", "--format=%h%x00%ct%x00%s").split("\0")
     if len(head) < 3:
         return {}
-    dirty = [l[3:].split(" -> ")[-1].strip('"') for l in git(path, "status", "--porcelain", "--untracked-files=normal").splitlines()]
+    # A file that is gone here and gone on the trunk too is no unsaved work. Such files made 53 branches of one repository
+    # look unsaved, so nobody dared to prune them.
+    dirty = [l[3:].split(" -> ")[-1].strip('"') for l in git(path, "status", "--porcelain", "--untracked-files=normal").splitlines()
+             if l[:2] != " D" or git(path, "cat-file", "-t", f"{trunk}:{l[3:]}")]
     base = git(path, "merge-base", "HEAD", trunk)
     ahead = int(git(path, "rev-list", "--count", f"{trunk}..HEAD") or 0)
     changed = set(git(path, "diff", "--name-only", base, "HEAD").splitlines()) if base and ahead else set()
@@ -263,14 +267,17 @@ def cmd_near(a, quick=False) -> dict:
               for b in all_ if b["path"] != top and b["idle_h"] * 3600 < ACTIVE_S and (b["ahead"] or b["dirty"])]
     beside.sort(key=lambda b: (-len(b["same_files"]), b["idle_h"]))
     open_, settled = notes(project_of(a.repo))
+    ago = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400))
     def lacks(d):
-        """A settled note matters to a branch until the branch holds the commit that settled it."""
+        """A fix in this repository matters to a branch until the branch holds its commit. A rule, or a fix in another
+        repository, is live for everyone at once, so it is told for one day."""
         sha = re.search(r"\b[0-9a-f]{7,40}\b", d["settled_by"])
-        return not sha or subprocess.run(["git", "-C", str(a.repo), "merge-base", "--is-ancestor", sha[0], "HEAD"], capture_output=True).returncode != 0
-    week = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 7 * 86400))
+        if not sha or not git(a.repo, "cat-file", "-t", sha[0]):
+            return d["settled_at"] >= ago(1)
+        return subprocess.run(["git", "-C", str(a.repo), "merge-base", "--is-ancestor", sha[0], "HEAD"], capture_output=True).returncode != 0
     return {"project": project_of(a.repo), "trunk": trunk, "me": me["name"], "behind": me["behind"], "beside": beside,
             "known": [brief(d) for d in open_ if d["kind"] in ("fault", "hurt")], "use": [brief(d) for d in open_ if d["kind"] in ("helped", "tool")],
-            "settled": [brief(d) for d in settled if d["settled_at"] >= week and lacks(d)][:8]}
+            "settled": [brief(d) for d in settled if d["settled_at"] >= ago(7) and lacks(d)][:8]}
 
 
 def text_near(d) -> str:
@@ -280,7 +287,7 @@ def text_near(d) -> str:
     rest = [f"{b['name']} ({b['subject'][:50]})" for b in d["beside"] if not b["same_files"]][:NAMES]
     if rest:
         out.append("- elsewhere: " + "; ".join(rest))
-    for head, rows in (("Known faults, do not diagnose them again", d["known"]), ("Ready to use", d["use"]), ("Fixed on the trunk, merge it to get it", d["settled"])):
+    for head, rows in (("Known faults, do not diagnose them again", d["known"]), ("Ready to use", d["use"]), ("Fixed, merge the trunk where a commit of it is named", d["settled"])):
         if rows:
             out.append(head + ":")
             out += [f"- {r['lesson_id']} {r['area']}: {r['lesson']}" + (f" Fix: {r.get('settled_by') or r.get('rule')}" if r.get("settled_by") or r.get("rule") else "") for r in rows[:5]]
@@ -352,7 +359,7 @@ def text_trunk(d) -> str:
             ("Prune: merged, clean, idle", [f"{b['name']} ({b['idle_h']} h)" for b in d["prune"]]),
             ("Finish or drop: unmerged, idle over a day", [f"{b['name']} ({b['ahead']} commits, {b['dirty']} dirty): {b['subject']}" for b in d["decide"]])):
         if rows:
-            out += [head + ":", *("- " + r for r in rows)]
+            out += [head + ":", *("- " + r for r in rows[:ROWS]), *([f"- and {len(rows) - ROWS} more"] if len(rows) > ROWS else [])]
     return "\n".join(out)
 
 
