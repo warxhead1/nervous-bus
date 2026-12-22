@@ -548,3 +548,9 @@ class TestInferRepoRootNonGit(unittest.TestCase):
     def test_non_git_path_returns_without_raising(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(_infer_repo_root(d))
+
+    def test_an_empty_git_folder_above_is_no_repository(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".git"))
+            os.makedirs(os.path.join(d, "lane"))
+            self.assertIsNone(_infer_repo_root(os.path.join(d, "lane")))

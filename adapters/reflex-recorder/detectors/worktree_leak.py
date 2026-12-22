@@ -147,7 +147,8 @@ def _infer_repo_root(worktree_path: str) -> Optional[str]:
         if parent == current:
             break
         git_path = os.path.join(parent, ".git")
-        if os.path.isdir(git_path):
+        # A sandbox can leave an empty .git folder behind, and that is no repository.
+        if os.path.isfile(os.path.join(git_path, "HEAD")):
             return parent
         current = parent
 
