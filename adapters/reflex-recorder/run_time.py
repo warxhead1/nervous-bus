@@ -19,7 +19,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from transcript_steps import RunRef, Step, StepCache, WINDOW_SLACK_S, run_refs
+from transcript_steps import RunRef, Step, StepCache, WINDOW_SLACK_S, is_poll_wait, run_refs
 
 _TOOL_CLASS = {
     "Read": "explore", "Grep": "explore", "Glob": "explore", "LS": "explore",
@@ -32,6 +32,8 @@ _TOOL_CLASS = {
 
 def classify_step(step: Step, taxonomy) -> str:
     if step.tool == "Bash":
+        if is_poll_wait(step.command):  # the taxonomy goes by the verbs, and a loop that polls a log starts with `ls` or `grep`
+            return "wait"
         try:
             return taxonomy.classify(step.command)
         except Exception:

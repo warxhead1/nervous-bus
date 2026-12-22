@@ -15,7 +15,12 @@
     "evidence": {"type": "string", "minLength": 1, "maxLength": 300, "description": "A measurement, a link or a commit"},
     "rule": {"type": "string", "maxLength": 300, "description": "The rule, hook or fix the lesson produced; empty when none yet"},
     "supersedes": {"type": "string", "pattern": "^les_[0-9a-f]{12}$", "description": "Id of the lesson this one replaces"},
-    "session_id": {"type": "string", "maxLength": 200}
+    "session_id": {"type": "string", "maxLength": 200},
+    "kind": { "type": "string", "enum": ["fault", "helped", "hurt", "tool"], "description": "Set by adapters/grove: what a branch hands to the trunk" },
+    "branch": { "type": "string", "maxLength": 100, "description": "The git worktree the note comes from" },
+    "cost_min": { "type": "integer", "minimum": 0, "description": "Minutes it cost the branch" },
+    "same": { "type": "string", "pattern": "^les_[0-9a-f]{12}$", "description": "An open note about the same thing: this one adds its branch and its cost to it" },
+    "settles": { "type": "string", "pattern": "^les_[0-9a-f]{12}$", "description": "The note that the trunk took in. `rule` names the commit or the rule" }
   },
   "additionalProperties": false
 }
