@@ -401,8 +401,8 @@ def _in_use(worktree: str) -> bool:
 
 def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
     """Return (branch, reason). An empty reason means the worktree is safe to remove:
-    a git worktree, clean (untracked files included), on a non-default branch that exists on
-    origin, with HEAD already an ancestor of the default branch or the head of a merged PR. Call after fetching origin."""
+    a git worktree, clean (untracked files included), on a non-default branch, with HEAD
+    already in the default branch or the head of a merged PR. Call after fetching origin."""
     if not worktree or not Path(worktree).is_dir() or not Path(worktree, ".git").exists():
         return "", "directory is missing or not a git worktree"
     if _in_use(worktree):
@@ -420,12 +420,21 @@ def _removal_blocker(worktree: str, default_ref: str) -> tuple[str, str]:
         return branch, "cannot resolve the default branch"
     if f"origin/{branch}" == default_ref:
         return branch, "branch is the default branch"
+    landed = _git(worktree, "merge-base", "--is-ancestor", "HEAD", default_ref)[0] == 0
     if _git(worktree, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")[0] != 0:
-        return branch, "branch is not on origin (never pushed)"
-    rc, _ = _git(worktree, "merge-base", "--is-ancestor", "HEAD", default_ref)
-    if rc != 0 and not _squash_merged(worktree, branch):
+        # A lane that lands straight on the trunk never pushes its own branch.
+        if not landed:
+            return branch, "branch is not on origin (never pushed)"
+        return branch, "" if _has_moved(worktree, branch) else "branch has no commits of its own yet"
+    if not landed and not _squash_merged(worktree, branch):
         return branch, f"not merged: HEAD is not an ancestor of {default_ref} and no merged PR has this HEAD"
     return branch, ""
+
+
+def _has_moved(worktree: str, branch: str) -> bool:
+    """True when `branch` has stood on more than the commit it was made at, by its reflog."""
+    rc, out = _git(worktree, "reflog", "show", "--format=%H", f"refs/heads/{branch}")
+    return rc == 0 and len(set(out.split())) > 1
 
 
 def _squash_merged(worktree: str, branch: str) -> bool:

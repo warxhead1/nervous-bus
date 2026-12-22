@@ -806,7 +806,7 @@ def _lane(tmp_path: Path, name: str, state: str) -> Path:
     """A worktree-like repo `name` whose origin holds main; `state` picks what origin knows.
 
     merged: branch pushed and fast-forwarded into main. unmerged: branch pushed ahead of main.
-    unpushed: branch never pushed.
+    unpushed: branch never pushed. landed: pushed straight onto main, never as a branch.
     """
     wt = _repo_with_origin(tmp_path / name)
     _git(wt, "checkout", "-q", "-b", f"lane-{name}")
@@ -815,13 +815,14 @@ def _lane(tmp_path: Path, name: str, state: str) -> Path:
     _git(wt, "commit", "-q", "-m", "work")
     if state in ("merged", "unmerged"):
         _git(wt, "push", "-q", "-u", "origin", f"lane-{name}")
-    if state == "merged":
+    if state in ("merged", "landed"):
         _git(wt, "push", "-q", "origin", f"lane-{name}:main")
     return wt
 
 
-def test_release_removes_a_merged_clean_worktree(tmp_path: Path) -> None:
-    wt = _lane(tmp_path, "m", "merged")
+@pytest.mark.parametrize("state", ["merged", "landed"])
+def test_release_removes_a_merged_clean_worktree(tmp_path: Path, state: str) -> None:
+    wt = _lane(tmp_path, "m", state)
     responses = _release_responses(wt)
     responses["worktree rm"] = {"ok": True, "result": {"removed": True}}
     _, log_path, env = _write_fake_orca(tmp_path, responses)
