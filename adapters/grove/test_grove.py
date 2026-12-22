@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+import jsonschema
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -46,6 +48,9 @@ def test_two_branches_make_one_note_and_the_fix_reaches_who_lacks_it(tmp_path):
     g = Grove(tmp_path)
     first = json.loads(g(g.a, "up", "--kind", "fault", "--area", "card", "--say", "Small jobs starve.", "--evidence", "e", "--cost-min", "20"))
     g(g.b, "up", "--kind", "fault", "--area", "card", "--say", "Starved too.", "--evidence", "e", "--cost-min", "5", "--same", first["lesson_id"])
+    schema = json.loads((HERE.parents[1] / "schemas" / "agent.lesson.v2.json").read_text())
+    for line in (tmp_path / "lessons.jsonl").read_text().splitlines():
+        jsonschema.validate(json.loads(line), schema)
     (note,) = json.loads(g(g.main, "trunk"))["notes"]
     assert (note["branches"], note["cost_min"]) == (["lane-a", "lane-b"], 25)
     (g.main / "queue.txt").write_text("fair\n")

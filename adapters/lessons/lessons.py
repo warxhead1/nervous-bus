@@ -75,9 +75,9 @@ def validate(a) -> str:
     return ""
 
 
-def publish(nervous: str, rec: dict) -> tuple[bool, str]:
+def publish(nervous: str, rec: dict, channel: str = CHANNEL) -> tuple[bool, str]:
     try:
-        r = subprocess.run([nervous, "publish", CHANNEL, json.dumps(rec, separators=(",", ":"))],
+        r = subprocess.run([nervous, "publish", channel, json.dumps(rec, separators=(",", ":"))],
                            capture_output=True, text=True, timeout=30,
                            env=dict(os.environ, NERVOUS_SOURCE="/lessons"))
         return r.returncode == 0, r.stderr.strip()[:200]

@@ -13,7 +13,7 @@ Every command prints one JSON object, or short lines with --text. A branch is a 
 nothing has to register. Waits, repeated faults and repeated tools come from the Claude Code transcripts of the repository
 and its worktrees. Codex and Neon branches show their files and notes, not their waits.
 
-The trunk is `git config grove.trunk`, else origin's default branch. Notes are agent.lesson.v1 lines in the store of the
+The trunk is `git config grove.trunk`, else origin's default branch. Notes are agent.lesson.v2 lines in the store of the
 `lessons` tool. Exit codes: 0 ok, 2 bad input.
 """
 from __future__ import annotations
@@ -156,12 +156,12 @@ def write(repo, a, **extra) -> dict:
     problem = lessons.validate(a)
     if problem:
         raise ValueError(problem.replace("--lesson", "--say").replace("--rule", "--fix"))
-    rec = {**lessons.make_record(a), **{k: v for k, v in extra.items() if v}}
+    rec = {**lessons.make_record(a), "v": 2, **{k: v for k, v in extra.items() if v}}
     path = lessons.store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-    ok, err = lessons.publish(lessons.find_nervous(None), rec)
+    ok, err = lessons.publish(lessons.find_nervous(None), rec, "agent.lesson.v2")
     if not ok:
         print(f"grove: stored, publish failed: {err}", file=sys.stderr)
     return rec
