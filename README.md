@@ -355,8 +355,8 @@ The submodule is optional — the core bus works without it.
 
 ```bash
 # WASM plugin (optional — Redis path works without it)
-cd plugin && cargo build --release --target wasm32-wasi
-cp target/wasm32-wasi/release/nervous_bus.wasm ~/.config/zellij/plugins/
+cd plugin && cargo build --release --target wasm32-wasip1
+cp target/wasm32-wasip1/release/nervous_bus.wasm ~/.config/zellij/plugins/
 
 # Rust SDK
 cd sdk/rust && cargo test

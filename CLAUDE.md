@@ -1,127 +1,61 @@
-# nervous-bus — agent context
+# nervous-bus
 
-**The substrate.** CloudEvents-lite pub/sub over Redis Streams + per-language SDKs
-that turn isolated projects into an observable ecosystem. deer-flow consumes via
-SSE and files beads; hearth-loom picks up those beads and opens PRs; consumers
-that need at-least-once delivery use XREADGROUP consumer groups.
+CloudEvents-lite pub/sub over Redis Streams, with an SDK per language. It turns separate projects into one observable ecosystem.
 
-**Also read `AGENTS.md`** (autonomous-worker contract: machine-readable acceptance
-criteria, file-scope escalation, cross-repo bead pairing) — it is a separate document,
-not imported here, and its rules bind interactive sessions doing bead work too.
+`AGENTS.md` is the contract for bead work: acceptance criteria, file scope, cross-repo pairing. It also binds an interactive session that works a bead.
 
-## Architecture
+## How an event travels
 
-`sdk/shell/nervous publish <channel> <json>` writes the envelope to
-`~/.cache/nervous-bus/debug.jsonl` first, then XADDs it to `nbus:<channel>` and `nbus:all`.
-redis-mirror (`adapters/redis-mirror/`) mirrors file-only producers into Redis.
-The shell SDK and redis-mirror validate against `schemas/`, and violations go to
-`nbus:bus.dead_letter`.
+`sdk/shell/nervous publish <channel> <json>` appends the envelope to `~/.cache/nervous-bus/debug.jsonl`, then XADDs it to `nbus:<channel>` and `nbus:all`. `adapters/redis-mirror/` mirrors producers that only write the file. Both validate against `schemas/`, and a violation goes to `nbus:bus.dead_letter`. Consumers that need at-least-once delivery use XREADGROUP consumer groups.
 
 ## Critical rules
 
-- **Schema first, code second.** Every channel needs `schemas/<type>.v<n>.json` BEFORE
-  any publisher emits. Breaking changes bump the major version, never silent edits.
-  **Enforced by:** `.github/workflows/schema-coverage.yml` — scans producers in
-  hearth-loom + deer-flow on every PR and fails if any emitted channel lacks a
-  schema. Add new channels to `tools/schema_coverage_allowlist.txt` ONLY if
-  they're internal-only and never cross the bus.
-- **This repo is PUBLIC — private contracts go in `$NERVOUS_HOME/schemas/`, NOT here.**
-  Anything sensitive (trading PnL/positions/orders, account/venue data, proprietary
-  params, private integrations, internal diagnostics) belongs in the local overlay
-  (`~/.config/nervous-bus/schemas/`, loaded alongside repo schemas and precedence-wins
-  for the same channel). Install via `nervous schema install <path>`.
-  **Check `schemas/README.md` § "Known private prefixes" before `git add` on a schema.**
-  `.gitignore` and the `no-private-schema-leak` CI gate (`tools/private_schema_prefixes.txt`)
-  block only the listed prefixes. A new private subsystem gets added there first.
-  When in doubt: overlay first, public repo never.
-- **NEVER bypass `nervous publish`.** All publishers go through the SDK.
-  Direct `zellij pipe` or raw `redis-cli XADD` calls break schema validation and
-  observability. tachyonac-engine uses the Go nbus client (`internal/nbus/`), which
-  wraps the same CloudEvents envelope format.
+- **This repo is public.** Trading data, account or venue data, proprietary parameters, private integrations and internal diagnostics never go in it. Private schemas go in the overlay with `nervous schema install <path>`. The overlay is `$NERVOUS_HOME/schemas/` (default `~/.config/nervous-bus/schemas/`), and it wins over a repo schema for the same channel.
+- **Check `schemas/README.md`, "Known private prefixes", before you `git add` a schema.** `.gitignore` and the `no-private-schema-leak` check only block prefixes listed in `tools/private_schema_prefixes.txt`. Add a new private subsystem there first. When in doubt, use the overlay.
+- **Schema first, code second.** `schemas/<channel>.v<n>.json` exists before anything publishes to the channel. A breaking change is a new major version, never an edit. The `schema-coverage` workflow fails when hearth-loom or deer-flow emits a channel with no schema. `tools/schema_coverage_allowlist.txt` is only for channels that never cross the bus.
+- **Never bypass `nervous publish`.** A direct `zellij pipe` or `redis-cli XADD` skips validation. In-process producers use `sdk/rust/` or `sdk/go/`. Do not add Python to `sdk/python/nbus.py`: it is a shim that `~/.local/bin/deer-bus-listen` links to.
+- **The zellij plugin only routes.** It has a small ring buffer, no business logic and no validation.
+- **deer-flow is a consumer, not a peer.** The bus has no auth: it is for one user on one machine.
+- **Pane tagging with OSC 133 marks must be opt-in** if it is ever added.
 
-  SDKs: prefer `sdk/rust/` for new in-process producers. `sdk/python/nbus.py` is a
-  back-compat shim kept because `~/.local/bin/deer-bus-listen` symlinks to it, so add
-  no Python there. `sdk/ts/` is removed.
-- **The plugin is dumb.** Routing only — no business logic, no schema validation
-  in v1, no state beyond a small ring buffer. Validation happens at adapter edges.
-- **deer-flow is a consumer, not a peer.** It subscribes; it does not authenticate
-  the bus. The bus has no auth in v1 (it's per-user, in-process via zellij).
-- **OSC 133 emission, if added, is opt-in.** A pane-tagging adapter (`aid=<project>`
-  prompt marks) must never inject without explicit shell config. Not yet shipped.
-
-## Build / test
+## Commands
 
 ```bash
-# Plugin
-cd plugin && cargo build --release --target wasm32-wasi
-
-# Shell SDK (no build, just chmod)
-chmod +x sdk/shell/nervous && sdk/shell/nervous --help
-
-# Rust SDK (when implemented)
+scripts/gate.sh             # the local gate. A green run on a committed tree writes a receipt, so CI skips it
+make test                   # portable suites
+make test-<suite>           # one suite. List them with: python3 tools/setup.py test --list
+make schemas                # validate schemas/*.json as Draft 2020-12
+make channels               # regenerate schemas/CHANNELS.md after a schema change
+make lint
+make plugin                 # zellij plugin, target wasm32-wasip1
 cd sdk/rust && cargo test
-
-# Schema validation
-python3 -c "import json,jsonschema; jsonschema.Draft202012Validator(json.load(open('schemas/<name>.v1.json'))).validate(json.load(open('sample.json')))"
+make doctor                 # check deps, links and hooks
 ```
-
-## Beads
-
-hearth-loom picks up nervous-bus beads. A bead with machine-readable acceptance,
-file scope and verification becomes a PR autonomously.
-
-## Standing dashboards (survive compaction — check before re-deriving)
-
-- `~/.cache/nervous-bus/ci-watch/report.md` — CI health snapshot.
-- `~/.cache/nervous-bus/staleness/report.md` — producer/schema staleness.
-- `~/.cache/nervous-bus/dlq/summary.json` — dead-letter queue summary.
-
-## Cross-project links
-
-- **tengine** — emits `tengine.session.*` from shadergen + silo_tester
-- **kb** — emits events for knowledge base lifecycle (entry.created, session.context,
-  guidance.provided, knowledge.gap, review lifecycle). Private schemas live in
-  `$NERVOUS_HOME/schemas/` if you have kb installed.
-- **hearth-loom** — emits `loom.lifecycle.*` AND consumes `bus.bead.*`
-- **deer-flow** — consumes everything via `/api/bus/sse`, emits `deer-flow.thread.*`
-- Private integrations (trading engines, home automation, etc.) bridge via
-  `$NERVOUS_HOME/adapters/` — source and service units stored there, not in this repo.
 
 ## Conventions
 
-- Channel naming: `<project>.<subsystem>.<event>` (lowercase, dot-separated)
-- Schema filenames: `<channel>.v<n>.json` (semver major only)
-- Source URIs: `/<project>/<subsystem>` (path-style, never URL with host)
-- IDs: ULID (sortable, monotonic, 26 chars)
-- All times: RFC3339 UTC, never local
+- Channel: `<project>.<subsystem>.<event>`, lowercase with dots. Schema file: `<channel>.v<major>.json`.
+- Source URI: `/<project>/<subsystem>`, a path with no host.
+- IDs are ULIDs. Times are RFC3339 in UTC.
 
-## What's intentionally NOT here
+## Dashboards to check before re-deriving
 
-- **Auth** — single-user, single-machine in v1
-- **Persistence** — events are ephemeral; consumers durably store what they care about
-- **Replay** — deer-flow's `/api/threads/search` already provides agent-level replay;
-  the bus is a fire-hose, not a journal
-- **Schema validation in plugin** — keep the plugin tiny; validate at adapter edges
+- `~/.cache/nervous-bus/ci-watch/report.md`: CI health
+- `~/.cache/nervous-bus/staleness/report.md`: stale producers and schemas
+- `~/.cache/nervous-bus/dlq/summary.json`: dead letters
 
+## Who is on the bus
 
-<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:ca08a54f -->
-## Beads Issue Tracker
+- **tengine** emits `tengine.session.*`. **kb** emits knowledge-base lifecycle events.
+- **hearth-loom** emits `loom.lifecycle.*` and consumes `bus.bead.*`. It turns a bead with acceptance criteria, file scope and verification into a PR.
+- **deer-flow** consumes everything through `/api/bus/sse` and emits `deer-flow.thread.*`.
+- Private integrations live in `$NERVOUS_HOME/adapters/`, with their service units.
 
-This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+## Left out on purpose
 
-### Quick Reference
+- **Persistence:** events are ephemeral. A consumer stores what it needs.
+- **Replay:** the bus is not a journal. deer-flow's `/api/threads/search` replays agent threads.
 
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
-```
+## Beads
 
-### Rules
-
-- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
-- Run `bd prime` for detailed command reference and session close protocol
-- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
-
-<!-- END BEADS INTEGRATION -->
+Track work that outlives the session in `bd`. `bd prime` prints the workflow. Use `bd remember` for project knowledge that other agents need. Claude Code's own memory directory is separate.

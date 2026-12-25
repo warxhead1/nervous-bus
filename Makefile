@@ -40,5 +40,5 @@ schemas: ## Validate schemas/*.json as Draft 2020-12 (same check as ci-schema-li
 channels: ## Regenerate schemas/CHANNELS.md
 	@$(PYTHON) tools/gen_channels_md.py
 
-plugin: ## Build the zellij WASM plugin (needs cargo + wasm32-wasi target)
-	cd plugin && cargo build --release --target wasm32-wasi
+plugin: ## Build the zellij WASM plugin (needs cargo + wasm32-wasip1 target)
+	cd plugin && cargo build --release --target wasm32-wasip1
