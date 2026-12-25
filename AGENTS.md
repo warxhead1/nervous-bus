@@ -15,8 +15,7 @@ git push
 bd close <id> --reason="<what, and how it was verified>"
 ```
 
-- **hearth-loom workers** push a branch, and the pipeline opens the PR.
-- **Interactive sessions** fast-forward `main` after a green gate, with no PR.
+- Fast-forward `main` after a green gate, with no PR.
 - `bd` tracks every bead. Do not keep a second list in markdown.
 
 ## Acceptance criteria

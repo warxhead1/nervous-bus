@@ -12,7 +12,7 @@ A lightweight, per-user event bus that turns a collection of sibling projects in
                          nervous-bus ecosystem
                         ──────────────────────
 
-  producers          tengine  │  deer-flow  │  hearth-loom  │  kb  │  your-project
+  producers          tengine  │  deer-flow  │  hearth  │  kb  │  your-project
                                          │
                               nervous publish <channel> <json>
                                          │
@@ -53,7 +53,7 @@ Each plugin has its own README with the incident behind the rule, what its hooks
 Projects that live side-by-side on a developer's machine generate rich internal state, but that state is invisible across project boundaries. Nervous-bus exposes a typed, named-channel pub/sub so:
 
 - A dashboard shows live cross-project activity in one pane
-- An autonomous agent (hearth-loom) sees lifecycle events and triggers work
+- An autonomous agent sees lifecycle events and triggers work
 - A knowledge base (kb) ingests events and builds a persistent context layer
 - An eval harness (autobench) publishes progress events visible to everything else
 

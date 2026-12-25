@@ -12,7 +12,7 @@ CloudEvents-lite pub/sub over Redis Streams, with an SDK per language. It turns 
 
 - **This repo is public.** Trading data, account or venue data, proprietary parameters, private integrations and internal diagnostics never go in it. Private schemas go in the overlay with `nervous schema install <path>`. The overlay is `$NERVOUS_HOME/schemas/` (default `~/.config/nervous-bus/schemas/`), and it wins over a repo schema for the same channel.
 - **Check `schemas/README.md`, "Known private prefixes", before you `git add` a schema.** `.gitignore` and the `no-private-schema-leak` check only block prefixes listed in `tools/private_schema_prefixes.txt`. Add a new private subsystem there first. When in doubt, use the overlay.
-- **Schema first, code second.** `schemas/<channel>.v<n>.json` exists before anything publishes to the channel. A breaking change is a new major version, never an edit. The `schema-coverage` workflow fails when hearth-loom or deer-flow emits a channel with no schema. `tools/schema_coverage_allowlist.txt` is only for channels that never cross the bus.
+- **Schema first, code second.** `schemas/<channel>.v<n>.json` exists before anything publishes to the channel. A breaking change is a new major version, never an edit. The `schema-coverage` workflow fails when deer-flow or kb emits a channel with no schema. `tools/schema_coverage_allowlist.txt` is only for channels that never cross the bus.
 - **Never bypass `nervous publish`.** A direct `zellij pipe` or `redis-cli XADD` skips validation. In-process producers use `sdk/rust/` or `sdk/go/`. Do not add Python to `sdk/python/nbus.py`: it is a shim that `~/.local/bin/deer-bus-listen` links to.
 - **The zellij plugin only routes.** It has a small ring buffer, no business logic and no validation.
 - **deer-flow is a consumer, not a peer.** The bus has no auth: it is for one user on one machine.
@@ -47,9 +47,9 @@ make doctor                 # check deps, links and hooks
 ## Who is on the bus
 
 - **tengine** emits `tengine.session.*`. **kb** emits knowledge-base lifecycle events.
-- **hearth-loom** emits `loom.lifecycle.*` and consumes `bus.bead.*`. It turns a bead with acceptance criteria, file scope and verification into a PR.
 - **deer-flow** consumes everything through `/api/bus/sse` and emits `deer-flow.thread.*`.
 - Private integrations live in `$NERVOUS_HOME/adapters/`, with their service units.
+- **hearth-loom is retired** (Eric, 2026-12-25). Do not build on the `loom.*`, `loomie.*` or `hearth-loom.*` channels. Their schemas and adapters are still in the tree.
 
 ## Left out on purpose
 
