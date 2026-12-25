@@ -30,6 +30,18 @@ Findings from building them, which override the research notes below:
 - **Cursor CLI.** The shell tool is `Shell` with input `{command, description}`. `tool_use` blocks have no `id`, and no results are written.
 - **opencode.** A tool part's `data` is `{type: "tool", tool: "bash", state: {status, input: {command}, output, metadata: {exit, output, truncated}}}`. The database also has `session_message` and `event` tables (event-sourced, not read yet) and credential tables, which a reader must never select.
 
+## One session at a glance
+
+`transcripts brief TARGET` prints what one Claude Code, Codex or Antigravity CLI session was asked, thought, changed, ran and handed over, and where it left off. `timeline.py` recognises the program by the content of the file and turns it into one list of events. `brief.py` adds what git knows about the folder and prints the page. How to use it: `adapters/transcripts/skills/session-brief/SKILL.md`.
+
+Findings from building it, checked on real sessions in December 2026:
+
+- **Codex rollouts have three generations.** Before October 2025 records have no envelope and only the first line has a time. Then `event_msg` and `response_item` records carry the turn. In 2026 `event_msg/item_completed` carries everything, and the raw calls repeat it.
+- **Codex reasoning is mostly encrypted.** `Reasoning` items often have an empty `summary_text`. Developer messages with `<command_sessions>` name the commands that still run.
+- **`CODEX_HOME` can point at one account** whose `sessions` is a link to `~/.codex/sessions`. Read the default home too.
+- **Antigravity CLI keeps everything in `conversations/<id>.db`, table `steps`.** Type 14 is a prompt, 15 an answer (field 20: text 1, thought 3, tool calls 7), 17 a failed model call such as a quota stop, 23 a compaction, 101 a notice that closes a background task, 132 a tool call.
+- **Claude Code writes a prompt typed during a turn as an `attachment` record** of type `queued_command`, with its sender in `origin.kind`. Line counts are in `toolUseResult.structuredPatch`.
+
 ## (a) Summary table
 
 | Agent | Linux | macOS | Windows | Format | Live hook | Evidence |

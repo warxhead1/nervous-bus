@@ -5,6 +5,7 @@
   transcripts sessions [--agent A] [--days N]  sessions per agent
   transcripts calls [--agent A] [--days N] [--shell] [--errors] [--jsonl]
                                                normalized tool calls (JSONL with --jsonl)
+  transcripts brief [TARGET]                   what one session did and where it left off (brief.py)
 
 Extra roots per agent: NBUS_TRANSCRIPTS_<AGENT>=dir1<pathsep>dir2 (globs allowed).
 Library use: sys.path.insert(0, <this dir>); from transcripts import iter_calls
@@ -56,7 +57,12 @@ def main(argv=None) -> int:
             p.add_argument("--shell", action="store_true", help="shell commands only")
             p.add_argument("--errors", action="store_true", help="failed calls only")
             p.add_argument("--jsonl", action="store_true")
+    import brief
+    brief.add_arguments(sub.add_parser("brief", description=brief.__doc__,
+                                       formatter_class=argparse.RawDescriptionHelpFormatter))
     a = ap.parse_args(argv)
+    if a.cmd == "brief":
+        return brief.run(a)
     if a.cmd == "sources":
         for src in SOURCES.values():
             print(f"{src.name:10} {src.label}")
