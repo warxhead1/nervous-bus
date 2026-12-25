@@ -6,8 +6,8 @@ description: >
   `transcripts brief`; it recognises the program by itself. Use before you pick up a stopped, paused
   or limited lane, before you review a hand-in or steer a running worker, when someone asks "what did
   that session do" or "where did it stop", and when you have to rebuild your own thread after a
-  compaction. Don't use for a live mmx sandbox (use mmx-peek), for a hearth-loom loomie (use
-  loomie-introspect), or to message a session (use peer or orca-cli).
+  compaction. Don't use for a live mmx sandbox (use mmx-peek) or to message a session (use peer or
+  orca-cli).
 ---
 
 # session-brief
