@@ -1,5 +1,6 @@
 """Findings, verdicts and briefs over a small recorded history; the meter's names and disk figures over a fake /proc."""
 import json
+import sqlite3
 import os
 import subprocess
 import sys
@@ -21,9 +22,9 @@ H = hl_work.HOME
 NOW = 1_800_000_000.0
 
 
-def minute(ts, use, mem_full=0.0, io_full=0.0, cpu=0.0, agents=4, jobs=(), disks=(), wrote=()):
+def minute(ts, use, mem_full=0.0, io_full=0.0, cpu=0.0, agents=4, jobs=(), disks=(), wrote=(), gpu_busy=0.0):
     return {"ts": ts, "busy_s": 60, "seen_s": 60, "cpu_some": cpu, "memory_some": mem_full, "memory_full": mem_full, "io_some": io_full,
-            "io_full": io_full, "swapin_mb": 0, "avail_mb": 1, "gpu_mb": 0, "agents": agents, "use": use, "jobs": list(jobs),
+            "io_full": io_full, "swapin_mb": 0, "avail_mb": 1, "gpu_mb": 0, "agents": agents, "gpu_busy_s": gpu_busy, "use": [(*u, 0.0)[:10] for u in use], "jobs": list(jobs),
             "disks": list(disks), "wrote": list(wrote), "cmds": [("game", "node shot.mjs", "node /x/shot.mjs --all", "/x")]}
 
 
@@ -67,6 +68,23 @@ class Recorded(unittest.TestCase):
         self.save(minute(NOW, use, mem_full=10, io_full=10), minute(NOW + 60, use, io_full=8, agents=2))
         got = self.found()
         self.assertEqual((got["disk/game/build"]["cost"], got["disk/game/git"]["cost"]), (12.8, 3.2))
+
+    def test_the_chip_is_charged_by_each_commands_own_graphics_time(self):
+        page = lambda lane, s: ("game", lane, "browser", f"node {lane}.mjs", 1, 100.0, 0, 0, 0, s)
+        self.save(minute(NOW, [page("a", 30.0), page("b", 10.0), ("game", "c", "build", "cargo build", 50, 100.0, 0, 0, 0, 0.0)], gpu_busy=48.0))
+        f = self.found()["gpu/game/browser"]
+        self.assertEqual((f["cost"], f["largest"]), (48.0, 0.5))
+        self.assertNotIn("gpu/game/build", self.found())
+
+    def test_a_recording_from_before_the_chip_was_measured_still_reads(self):
+        db = sqlite3.connect(self.work)
+        db.executescript(hl_work.SCHEMA.replace(", gpu_busy_s REAL", "").replace("gpu_s REAL, ", ""))
+        db.execute("INSERT INTO host VALUES(?,60,60,9,0,0,0,0,0,1,0,2)", (NOW,))
+        db.execute("INSERT INTO use VALUES(?,'game','a','browser','node a.mjs',1,900,0,0,0)", (NOW,))
+        db.commit()
+        self.assertEqual(self.found()["cpu/game/browser"]["cost"], 9.0)
+        self.save(minute(NOW + 60, [("game", "a", "browser", "node a.mjs", 1, 100.0, 0, 0, 0, 5.0)], gpu_busy=6.0))
+        self.assertEqual(self.found()["gpu/game/browser"]["cost"], 6.0)
 
     def test_time_counts_the_commands_of_agents_and_repeat_the_second_lane(self):
         self.save(minute(NOW, [], jobs=[job(NOW, "a", 40), job(NOW - 1, "b", 30), job(NOW - 2, "b", 5, suite="cargo test -p other"),
@@ -259,6 +277,23 @@ class FakeProc(unittest.TestCase):
         self.assertEqual((u[2], u[4], u[7], u[8]), ("node", 5.0, 60.0, 7.0))
         self.assertAlmostEqual(u[5], 1126.4, delta=1)                    # own memory and swap, not the shared file pages
         self.assertEqual((m["gpu_mb"], m["agents"]), (200, 1))
+
+    def test_graphics_time_counts_one_client_once_and_only_what_came_since_the_last_look(self):
+        self.proc(20, 1, "chrome", ["chrome", "--type=gpu-process", "--headless"])
+        for d in ("fd", "fdinfo"):
+            (self.root / "20" / d).mkdir()
+        def draw(ns):
+            for fd in ("7", "8"):                                 # the same client, open twice
+                (self.root / "20/fdinfo" / fd).write_text(f"drm-driver:\tamdgpu\ndrm-client-id:\t5\ndrm-engine-gfx:\t{ns} ns\ndrm-engine-compute:\t0 ns\n")
+        for fd in ("7", "8"):
+            (self.root / "20/fd" / fd).symlink_to("/dev/dri/renderD128")
+        draw(4 * 10 ** 9)
+        w = hl_work.Watch(str(self.root), now=lambda: NOW)
+        w.tick()
+        draw(7 * 10 ** 9)
+        for _ in range(5):
+            w.tick()
+        self.assertEqual([round(u[-1], 1) for u in w.flush()["use"] if u[-1]], [3.0])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ disk      lane-s   seconds in which every task waited for a disk, less those tha
                    swaps waits for its disk), x agents, split by the MB each command moved
 cpu       s        seconds in which some task waited for a core, split by the core-seconds used. Not multiplied:
                    one task that waits does not stop the lanes.
+gpu       s        seconds the graphics chip with a counter worked, split by each command's own graphics time. Every
+                   other page waits its turn meanwhile. Not multiplied, like cpu.
 time      lane-s   how long lanes waited for their own test, build and gate commands
 repeat    lane-s   the part of `time` in which a lane ran the very command that another lane also ran
 space     GB       what the lanes hold on disk
@@ -40,10 +42,10 @@ import hl_work
 
 STATE_DB = Path(os.environ.get("NERVOUS_HOST_STALLS_DB",
                                str(Path.home() / ".local/state/nervous-bus/host-load/stalls.sqlite3")))
-UNIT = {"memory": "lane-s", "disk": "lane-s", "cpu": "s", "time": "lane-s", "repeat": "lane-s", "space": "GB"}
+UNIT = {"memory": "lane-s", "disk": "lane-s", "cpu": "s", "gpu": "s", "time": "lane-s", "repeat": "lane-s", "space": "GB"}
 # The size that a verdict is judged by. It does not depend on how often the command ran.
 SIZE = {"memory": ("MB held, 90th percentile of its minutes", 0.9), "disk": ("MB moved per minute, 90th percentile", 0.9),
-        "cpu": ("cores in use, median of its minutes", 0.5), "time": ("seconds per run, median", 0.5),
+        "cpu": ("cores in use, median of its minutes", 0.5), "gpu": ("share of the chip, 90th percentile of its minutes", 0.9), "time": ("seconds per run, median", 0.5),
         "repeat": ("lanes that ran the same command, median", 0.5), "space": ("GB held", 0.5)}
 WAITED = ("test", "build", "gate")
 
@@ -94,10 +96,10 @@ class Meter:
             if not h:
                 continue
             lanes = max(1, h["agents"] or 0)
-            stall = {"memory": h["mem_full"] * lanes, "disk": max(0.0, h["io_full"] - h["mem_full"]) * lanes, "cpu": h["cpu_some"]}
-            size = {"memory": lambda u: u["mem_mb"], "disk": lambda u: u["read_mb"] + u["write_mb"], "cpu": lambda u: u["core_s"] / 60}
+            stall = {"memory": h["mem_full"] * lanes, "disk": max(0.0, h["io_full"] - h["mem_full"]) * lanes, "cpu": h["cpu_some"], "gpu": h.get("gpu_busy_s") or 0.0}
+            size = {"memory": lambda u: u["mem_mb"], "disk": lambda u: u["read_mb"] + u["write_mb"], "cpu": lambda u: u["core_s"] / 60, "gpu": lambda u: (u.get("gpu_s") or 0.0) / 60}
             part = {"memory": lambda u: max(0.0, u["mem_mb"] - base.get((u["project"], u["op"], u["what"]), 0.0)),
-                    "disk": size["disk"], "cpu": lambda u: u["core_s"]}
+                    "disk": size["disk"], "cpu": lambda u: u["core_s"], "gpu": size["gpu"]}
             for res, seconds in stall.items():
                 total = sum(part[res](u) for u in rows)
                 for u in rows:

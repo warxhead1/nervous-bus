@@ -23,7 +23,7 @@ stops, slows or deletes anything.
 | What fills the disk? | `stalls list --resource space`, then `stalls brief space/<project>/<kind>` |
 | Did the earlier fixes hold? | `stalls check` |
 
-A key is `<resource>/<project>/<op>`, or that plus `/<command>`. Resources: memory, disk, cpu, time, repeat, space.
+A key is `<resource>/<project>/<op>`, or that plus `/<command>`. Resources: memory, disk, cpu, gpu, time, repeat, space.
 
 ## Work on one finding
 

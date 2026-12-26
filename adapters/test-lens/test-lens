@@ -9,6 +9,9 @@
                                             last times and the commands that run only them. The rest is for the lead's
                                             full run.
   test-lens map NAME | FILE                 tests that reach one function, type or file
+  test-lens together LANE… [--full CMD]     for the lead: merge finished lanes into one tree of its own, run their tests and
+                                            then the whole suite once, and name the lane behind each red test. A lane that
+                                            clashes is left out, and the others go on. It lands nothing.
   test-lens top [--days N] [--unit U]       slowest tests of this repo by time spent, from the recorded runs
 
 The map comes from the syntax tree of every tracked Python, Rust, Go, JavaScript and TypeScript file: which
@@ -17,7 +20,7 @@ A name means the definition in its own file, else one in a file that this file i
 script it starts, a module it loads); in Go, one of its own package; in Rust, one of a crate that the file names. It can name a test too many, and it misses
 what goes through reflection, data files or a method of a type that the file never names. That is why the lead still runs
 everything once. Times and the functions a test was seen in come from ~/data2/buildtrace/tests (the buildtrace
-shim writes them for go test, cargo test, nextest and pytest). JSON on stdout. Runs no test itself.
+shim writes them for go test, cargo test, nextest and pytest). JSON on stdout. Only `together` runs tests.
 """
 import argparse
 import concurrent.futures
@@ -355,16 +358,25 @@ def commands(repo, tests):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("do", choices=["pick", "map", "top"])
-    ap.add_argument("what", nargs="?")
+    ap.add_argument("do", choices=["pick", "map", "top", "together"])
+    ap.add_argument("what", nargs="*")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--base", default="", help="default: where the branch left origin's trunk")
     ap.add_argument("--depth", type=int, default=2, help="steps from the change to a test: 0 the test itself, 1 it names the changed code")
     ap.add_argument("--days", type=float, default=14)
+    ap.add_argument("--full", default="", help="the command that runs everything, or none. Default: scripts/gate.sh, else make test")
     ap.add_argument("--unit")
     ap.add_argument("--top", type=int, default=40)
     a = ap.parse_args(argv)
     root = git(a.repo, "rev-parse", "--show-toplevel").strip()
+    trunk = a.base or next((b for b in ("origin/HEAD", "origin/main", "origin/master", "main") if subprocess.run(
+        ["git", "-C", root, "rev-parse", "-q", "--verify", b], capture_output=True).returncode == 0), "HEAD")
+    if a.do == "together":
+        if not a.what:
+            ap.error("together needs the lanes' branches")
+        import together
+        return together.main(root, a.what, trunk, a.full, Repo, commands)
+    a.what = a.what[0] if a.what else None
     cost = times(runs(root, a.days))
     if a.do == "top":
         rows = sorted(((n, t) for n, t in cost.items() if not a.unit or t["unit"] == a.unit), key=lambda x: -x[1]["total_ms"])[:a.top]
@@ -384,11 +396,7 @@ def main(argv=None):
             print(json.dumps({"error": f"no definition or tracked file is called {a.what}"}))
             return 1
     else:
-        base = a.base
-        if not base:
-            trunk = next((b for b in ("origin/HEAD", "origin/main", "origin/master", "main") if subprocess.run(
-                ["git", "-C", root, "rev-parse", "-q", "--verify", b], capture_output=True).returncode == 0), "HEAD")
-            base = git(root, "merge-base", "HEAD", trunk).strip()
+        base = a.base or git(root, "merge-base", "HEAD", trunk).strip()
         start, loose = repo.changed(base)
     far, wide = repo.reach(start, a.depth), repo.reach(start, 6)
     # A test that was seen running a changed function belongs to it, whatever the names say.

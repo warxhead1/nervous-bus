@@ -3,7 +3,7 @@
 `who-is-loading --watch` ticks every 2 s, reads one line of /proc/<pid>/stat per process, and adds each
 CPU-second to a bucket (project, lane, op, what). A process's command line, cwd and cgroup are read once, when
 it first appears or changes its name, so a tick costs about 40 ms. Disk traffic comes from /proc/<pid>/io every
-10 s, memory from /proc/<pid>/status (large processes every tick, the others every 10 s). Once a minute it
+10 s, graphics time from the DRM driver's /proc/<pid>/fdinfo every 10 s (amdgpu, i915, xe; NVIDIA reports none), memory from /proc/<pid>/status (large processes every tick, the others every 10 s). Once a minute it
 writes the buckets, the exact pressure-stall seconds, each disk's traffic and latency, and one row per finished
 job to work.sqlite3. hl_stalls.py charges the stall seconds to the buckets.
 
@@ -331,6 +331,31 @@ def gpu_shared_mb(root="/proc"):
     return int(m.group(1)) // 1024 if m else 0
 
 
+ENGINE = re.compile(r"^drm-engine-(?:gfx|render|rcs|compute|ccs):\s+(\d+) ns", re.M)
+DRAWS = frozenset({"browser", "app", "blender", "test", "gate", "video", "desktop", "game"})
+
+
+def read_gpu(pid, root="/proc"):
+    """drm client -> ns of graphics work so far. One client can be open several times, also in a second process."""
+    out = {}
+    try:
+        for fd in os.listdir(f"{root}/{pid}/fd"):
+            if os.readlink(f"{root}/{pid}/fd/{fd}").startswith("/dev/dri/"):
+                text = hl_procs._read(Path(root) / str(pid) / "fdinfo" / fd) or ""
+                c, t = re.search(r"^drm-client-id:\s+(\d+)", text, re.M), ENGINE.findall(text)
+                if c and t:
+                    out[c.group(1)] = sum(map(int, t))
+    except OSError:
+        pass
+    return out
+
+
+def gpu_busy(drm="/sys/class/drm"):
+    """How busy the busiest graphics chip with a counter is right now, 0 to 1."""
+    got = [hl_procs._read(p) for p in Path(drm).glob("card*/device/gpu_busy_percent")]
+    return max((int(g) / 100 for g in got if g and g.strip().isdigit()), default=0.0)
+
+
 PORTS = {5432: "postgres", 6379: "redis", 3306: "mysql", 39502: "dolt"}
 
 
@@ -373,6 +398,7 @@ class Watch:
         self.reset()
         self.jobs, self.cmds = {}, {}
         self.io, self.io_pending, self.io_ghosts = {}, defaultdict(lambda: [0, 0]), defaultdict(list)
+        self.gpu = {}                              # drm client -> ns at the last look
         self.mem = {}                              # pid -> (own, swapped, shared) bytes at the last look
         self.disk0 = read_disks(root)
         self.busy0 = hl_interval.busy_ticks(root)
@@ -385,6 +411,8 @@ class Watch:
         self.cells = defaultdict(float)            # CPU ticks
         self.peak = defaultdict(lambda: [0, 0])    # most memory, and most of it in swap, at any one look
         self.moved = defaultdict(lambda: [0, 0])   # bytes read and written on disk
+        self.drew = defaultdict(float)             # ns of graphics work
+        self.chip = []                             # how busy the chip was at each tick
         self.agents = defaultdict(float)           # agent pid -> ticks of everything below it
         self.wrote = defaultdict(float)            # (project, lane, op, what, folder) -> bytes, a sample
         self.done = []
@@ -429,8 +457,20 @@ class Watch:
         self.io_pending.clear()
         self.io_ghosts.clear()
 
+    def charge_gpu(self):
+        """Graphics time since the last look. A process that ends takes its last seconds with it."""
+        now = {}
+        for pid, i in self.ident.items():
+            if i.op in DRAWS:
+                for c, ns in read_gpu(pid, self.root).items():
+                    if c not in now and self.n > 1:
+                        self.drew[self.cell(i)] += max(0, ns - self.gpu.get(c, 0))
+                    now[c] = ns
+        self.gpu = now
+
     def tick(self):
         self.n += 1
+        self.chip.append(gpu_busy())
         ts, live = self.now(), {}
         for name in os.listdir(self.root):
             if name.isdigit():
@@ -496,6 +536,7 @@ class Watch:
             self.peak[k] = [max(self.peak[k][0], total + shared), max(self.peak[k][1], swapped)]
         if self.n % 5 == 1:
             self.charge_io(live)
+            self.charge_gpu()
         for j, v in jrss.items():
             self.jobs[j]["rss"] = max(self.jobs[j]["rss"], v)
         if self.n % 5 == 0 and self.jobs:
@@ -537,11 +578,11 @@ class Watch:
         stall = {k: (psi.get(f"{k}_total", 0) - self.psi0.get(f"{k}_total", 0)) / 1e6
                  for k in ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")}
         page, disks = hl_procs.PAGE, read_disks(self.root)
-        use, rest = [], defaultdict(lambda: [0.0, 0, 0, 0.0, 0.0])
-        for k in set(self.cells) | set(self.peak) | set(self.moved):
+        use, rest = [], defaultdict(lambda: [0.0, 0, 0, 0.0, 0.0, 0.0])
+        for k in set(self.cells) | set(self.peak) | set(self.moved) | set(self.drew):
             (mem_b, swap_b), (rd, wr) = self.peak.get(k, (0, 0)), self.moved.get(k, (0, 0))
-            row = [self.cells.get(k, 0) / CLK, mem_b / 1e6, swap_b / 1e6, rd / 1e6, wr / 1e6]
-            if row[0] >= 1 or row[1] >= 150 or row[3] + row[4] >= 10:
+            row = [self.cells.get(k, 0) / CLK, mem_b / 1e6, swap_b / 1e6, rd / 1e6, wr / 1e6, self.drew.get(k, 0) / 1e9]
+            if row[0] >= 1 or row[1] >= 150 or row[3] + row[4] >= 10 or row[5] >= 0.5:
                 use.append((*k, *(round(v, 2) for v in row)))
             else:                                                # too small to name: keep the sum
                 t = rest[k[:3]]
@@ -550,6 +591,7 @@ class Watch:
         out = {"ts": ts, "busy_s": ((busy or 0) - (self.busy0 or 0)) / CLK, "seen_s": self.seen / CLK, **stall,
                "swapin_mb": (mem.get("pswpin", 0) - self.mem0.get("pswpin", 0)) * page / 1e6,
                "avail_mb": mem["mem_available"] / 1e6, "gpu_mb": gpu_shared_mb(self.root),
+               "gpu_busy_s": round(60 * sum(self.chip) / len(self.chip), 1) if self.chip else 0,
                "agents": sum(v / CLK >= 0.6 for v in self.agents.values()),
                "use": use, "wrote": [(p, l, w, f, round(b / 1e6, 1)) for (p, l, _, w, f), b in self.wrote.items()], "jobs": self.done, "cmds": self.commands(use), "disks": []}
         for d, now in disks.items():
@@ -572,9 +614,9 @@ class Watch:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS host(ts REAL PRIMARY KEY, busy_s REAL, seen_s REAL, cpu_some REAL, mem_some REAL,
-  mem_full REAL, io_some REAL, io_full REAL, swapin_mb REAL, avail_mb REAL, gpu_mb REAL, agents INTEGER);
+  mem_full REAL, io_some REAL, io_full REAL, swapin_mb REAL, avail_mb REAL, gpu_mb REAL, agents INTEGER, gpu_busy_s REAL);
 CREATE TABLE IF NOT EXISTS use(ts REAL, project TEXT, lane TEXT, op TEXT, what TEXT, core_s REAL, mem_mb REAL,
-  swap_mb REAL, read_mb REAL, write_mb REAL, PRIMARY KEY(ts, project, lane, op, what)) WITHOUT ROWID;
+  swap_mb REAL, read_mb REAL, write_mb REAL, gpu_s REAL, PRIMARY KEY(ts, project, lane, op, what)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS wrote(ts REAL, project TEXT, lane TEXT, what TEXT, folder TEXT, mb REAL);
 CREATE TABLE IF NOT EXISTS disk(ts REAL, disk TEXT, read_mb REAL, write_mb REAL, busy_s REAL, read_ms REAL,
   write_ms REAL, PRIMARY KEY(ts, disk)) WITHOUT ROWID;
@@ -592,15 +634,18 @@ def connect(path=DEFAULT_DB, readonly=False):
     db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
+    for table, col in (("host", "gpu_busy_s"), ("use", "gpu_s")):    # a file from before these were measured
+        if col not in [r[1] for r in db.execute(f"PRAGMA table_info({table})")]:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} REAL")
     return db
 
 
 def save(db, m, keep_days=14):
     ts = m["ts"]
-    db.execute("INSERT OR REPLACE INTO host VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    db.execute("INSERT OR REPLACE INTO host VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (ts, m["busy_s"], m["seen_s"], m["cpu_some"], m["memory_some"], m["memory_full"], m["io_some"],
-                m["io_full"], m["swapin_mb"], m["avail_mb"], m["gpu_mb"], m["agents"]))
-    db.executemany("INSERT OR REPLACE INTO use VALUES(?,?,?,?,?,?,?,?,?,?)", [(ts, *r) for r in m["use"]])
+                m["io_full"], m["swapin_mb"], m["avail_mb"], m["gpu_mb"], m["agents"], m["gpu_busy_s"]))
+    db.executemany("INSERT OR REPLACE INTO use VALUES(?,?,?,?,?,?,?,?,?,?,?)", [(ts, *r) for r in m["use"]])
     db.executemany("INSERT INTO wrote VALUES(?,?,?,?,?,?)", [(ts, *r) for r in m["wrote"]])
     db.executemany("INSERT OR REPLACE INTO disk VALUES(?,?,?,?,?,?,?)", [(ts, *r) for r in m["disks"]])
     db.executemany("INSERT OR REPLACE INTO cmd VALUES(?,?,?,?,?)", [(*r, ts) for r in m["cmds"]])

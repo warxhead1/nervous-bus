@@ -88,6 +88,68 @@ class Map(unittest.TestCase):
         self.assertIn("test_add", {t["test"] for t in self.lens("map", "add")["picked"]})
 
 
+@unittest.skipUnless(shutil.which("uv"), "uv is not installed")
+class Together(unittest.TestCase):
+    """Four lanes on a trunk that has one red test of its own."""
+    PY = {"heat.py": "def warm(x):\n    return x + 1\n", "cold.py": "def chill(x):\n    return x - 1\n", "odd.py": "def odd():\n    return 1\n",
+          "test_heat.py": "import heat\n\ndef test_warm():\n    assert heat.warm(1) == 2\n",
+          "test_cold.py": "import cold\n\ndef test_chill():\n    assert cold.chill(1) == 0\n",
+          "test_odd.py": "import odd\n\ndef test_odd():\n    assert odd.odd() == 2\n"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.tmp / "shop"
+        self.repo.mkdir()
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "TEST_LENS_CACHE": str(self.tmp / "facts.db"),
+                    "BUILDTRACE_TESTS_DIR": str(self.tmp / "runs"), "TEST_LENS_TREES": str(self.tmp / "trees"), "TEST_LENS_LOGS": str(self.tmp / "logs"),
+                    "PYTHONDONTWRITEBYTECODE": "1", **{f"GIT_{w}_{k}": "t@t" for w in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}}
+        self.git("init", "-q", "-b", "main")
+        self.save(self.PY)
+
+    def git(self, *a):
+        return subprocess.run(["git", "-C", str(self.repo), *a], check=True, env=self.env, capture_output=True, text=True).stdout.strip()
+
+    def save(self, files, lane=None):
+        if lane:
+            self.git("checkout", "-q", "-b", lane, "main")
+        for name, text in files.items():
+            (self.repo / name).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", lane or "start")
+        self.git("checkout", "-q", "main")
+
+    def together(self, *a):
+        p = subprocess.run([str(HERE / "test-lens"), "together", *a, "--repo", str(self.repo)], capture_output=True, text=True, env=self.env, timeout=120)
+        self.assertTrue(p.stdout, p.stderr)
+        return p.returncode, json.loads(p.stdout)
+
+    def test_each_red_test_names_its_lane_and_a_clash_or_a_red_trunk_stops_nobody_else(self):
+        self.save({"heat.py": "def warm(x):\n    return x + 2\n"}, "hot")
+        self.save({"cold.py": "def chill(x):\n    return -1 + x\n", "test_ice.py": "import cold\n\ndef test_ice():\n    assert cold.chill(0) == 0\n"}, "ice")
+        self.save({"heat.py": "def warm(x):\n    return 1 + x\n"}, "clash")
+        self.save({"odd.py": "def odd():\n    return 3 - 2\n"}, "strange")
+        code, r = self.together("hot", "ice", "clash", "strange", "--full", "python3 -m pytest -q -p no:cacheprovider")
+        self.assertEqual((code, [x["lane"] for x in r["joined"]]), (1, ["hot", "ice", "strange"]))
+        self.assertEqual([(x["lane"], x["clash"]) for x in r["left_out"]], [("clash", {"heat.py": ["hot"]})])
+        self.assertEqual({x["test"]: x["whose"] for x in r["red"]}, {"test_warm": ["hot"], "test_ice": ["ice"]})
+        self.assertEqual([(x["test"], x["whose"]) for x in r["red_on_the_trunk_too"]], [("test_odd", ["strange"])])
+        self.assertIn("skipped", r["full"])
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_good_lanes_pass_the_whole_suite_once_and_the_tree_holds_what_was_judged(self):
+        self.save({"odd.py": "def odd():\n    return 2\n"}, "mend")
+        self.save({"heat.py": "def warm(x):\n    return 1 + x\n"}, "same")
+        full = "python3 -m pytest -q -p no:cacheprovider && echo ran >> ../count"
+        code, r = self.together("mend", "same", "--full", full)
+        self.assertEqual((code, r["ok"], r["red"], r["full"]["green"]), (0, True, [], True), r)
+        self.assertEqual((self.tmp / "trees/shop/count").read_text(), "ran\n")
+        self.assertEqual(self.git("-C", r["tree"], "rev-parse", "HEAD"), r["head"])
+        (Path(r["tree"]) / "odd.py").write_text("mine\n")
+        code, again = self.together("mend")
+        self.assertEqual((code, "not committed" in again["error"]), (1, True))
+
+
 class Plugin(unittest.TestCase):
     def test_it_writes_times_and_the_functions_seen_and_leaves_the_run_alone(self):
         with tempfile.TemporaryDirectory() as d:
@@ -95,7 +157,8 @@ class Plugin(unittest.TestCase):
             (d / "work.py").write_text("import time\n\ndef slow():\n    time.sleep(0.25)\n")
             (d / "test_work.py").write_text("import work, pytest\n\ndef test_slow():\n    work.slow()\n\ndef test_bad():\n    assert 0\n\n"
                                             "@pytest.mark.skip\ndef test_off():\n    pass\n")
-            env = {**os.environ, "PYTHONPATH": str(HERE / "pytest-plugin"), "BUILDTRACE_TESTS_DIR": str(d / "out"), "BUILDTRACE_TESTS_OFF": "1"}
+            # A recorder around this very run may hand its plugin to every pytest below it.
+            env = {**{k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}, "PYTHONPATH": str(HERE / "pytest-plugin"), "BUILDTRACE_TESTS_DIR": str(d / "out"), "BUILDTRACE_TESTS_OFF": "1"}
             run = lambda *a: subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *a, str(d)], cwd=d, env=env,
                                             capture_output=True, text=True, timeout=60)
             plain, seen = run(), run("-p", "bt_testlens")

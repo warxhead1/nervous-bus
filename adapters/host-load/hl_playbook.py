@@ -50,6 +50,16 @@ BOOK = {
                     "Write elsewhere: put what is thrown away within minutes on a disk with room and fast writes. /dev/shm only for small files, because it is memory.",
                     "Share: hard links or one read-only copy for inputs that every lane needs."],
             "limit": ["The bytes the result itself needs, next to the bytes moved. A command that moves little more than its result is at its limit."]}},
+    "gpu": {
+        "*": {
+            "look": ["What the page draws while its script only waits. A page paints on every animation frame, at full size, also during a pause of 5 s.",
+                     "Which chip it runs on. Pages of several lanes on the small chip wait for each other, also when the big card has room."],
+            "measure": ["Its own graphics time: `drm-engine-gfx` in /proc/<pid>/fdinfo/<fd> of the browser's GPU process, before and after a run.",
+                        "Frame time with and without each pass, at the size the check uses."],
+            "try": ["Stop the page's loop between pictures and step it by hand: one step, one picture.",
+                    "Draw at the size the check needs, without shadows and effects that the check does not judge.",
+                    "Wait for a state of the page (`waitForFunction`), not for a number of seconds."],
+            "limit": ["The graphics time of the pictures alone, next to the time of the whole run."]}},
     "cpu": {
         "browser": {
             "look": ["Whether the page renders in software (SwiftShader). Whether an open page paints when nothing changes."],
