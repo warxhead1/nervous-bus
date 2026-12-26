@@ -41,8 +41,11 @@ each cause (skill: `skills/stalls`).
 - `~/.config/nervous-bus/host-load/cleaners.json` names which timer empties which folder:
   `[{"match": "<path glob>", "by": "<unit>", "rule": "<when>"}]`.
 
-Install: copy `systemd/host-work.service` and `systemd/host-space.*` to `~/.config/systemd/user/`, then
-`systemctl --user daemon-reload` and `systemctl --user enable --now host-work.service host-space.timer`.
+- `git-upkeep` (`git-upkeep.timer`, daily) removes a `maintenance.lock` that a killed git left behind and packs the loose objects
+  that piled up since. With such a lock git skips its own packing without a word, and every git call gets slower.
+
+Install: copy `systemd/host-work.service`, `systemd/host-space.*` and `systemd/git-upkeep.*` to `~/.config/systemd/user/`, then
+`systemctl --user daemon-reload` and `systemctl --user enable --now host-work.service host-space.timer git-upkeep.timer`.
 
 ## CPU: NOW vs AVG
 

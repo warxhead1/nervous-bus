@@ -1,0 +1,15 @@
+[Unit]
+Description=nervous-bus git upkeep: removes dead maintenance locks and packs loose objects in every repository
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/projects/nervous-bus/adapters/host-load/git-upkeep
+Environment=PYTHONDONTWRITEBYTECODE=1
+# No Protect* or Private* option: in its own namespace it could not see who holds a lock.
+NoNewPrivileges=true
+CPUQuota=200%
+MemoryHigh=3G
+IOWeight=10
+Nice=19
+TimeoutStartSec=2h
+SyslogIdentifier=nervous-git-upkeep

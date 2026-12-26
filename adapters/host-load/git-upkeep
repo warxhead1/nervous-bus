@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Keeps git fast in every repository on this machine: `git-upkeep [ROOT…] [--dry-run]`.
+
+Git packs its loose objects by itself, under `objects/maintenance.lock`. A git that is killed leaves the lock, and
+from then on every later one skips the work without a word. Four repositories here had such a lock, up to 124 days old,
+with up to 109,000 loose objects, and each git call of each lane paid for it. This removes a lock that nobody holds and
+packs what has piled up. It deletes no object: `loose-objects` packs the unreachable ones too, and `prune-packed`
+removes only copies of what a pack has. Prints JSON, one row for each repository that needed something."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+ROOTS = ("~/projects", "~/orca/projects", "~/data2/orca", "~/data2/worktrees", "~/data2")
+OLD = 6 * 3600  # a lock younger than this may belong to a git that has only just started
+LOOSE = 6700  # git's own limit, gc.auto
+ROUNDS = 8  # one run packs at most 50,000 objects
+
+
+def common_dir(folder):
+    """The object store behind a checkout, a worktree or a bare repository, or None."""
+    dot = os.path.join(folder, ".git")
+    if os.path.isfile(dot):
+        try:
+            with open(dot, encoding="utf-8") as f:
+                found = os.path.join(folder, f.read().removeprefix("gitdir:").strip()).split("/worktrees/")[0]
+        except (OSError, UnicodeDecodeError):
+            return None
+    else:
+        found = dot if os.path.isdir(dot) else folder
+    return os.path.realpath(found) if os.path.isdir(os.path.join(found, "objects")) and os.path.isfile(os.path.join(found, "HEAD")) else None
+
+
+def repositories(roots):
+    """Every repository up to two folders below the roots."""
+    found = set()
+    for root in map(os.path.expanduser, roots):
+        level = [root]
+        for _ in range(3):
+            below = []
+            for folder in level:
+                git = common_dir(folder)
+                if git:
+                    found.add(git)
+                    continue
+                try:
+                    below += [e.path for e in os.scandir(folder) if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")]
+                except OSError:
+                    pass
+            level = below
+    return sorted(found)
+
+
+def loose(git):
+    """How many loose objects there are, from one of the 256 folders, as git itself estimates it."""
+    try:
+        return 256 * len(os.listdir(os.path.join(git, "objects", "17")))
+    except OSError:
+        return 0
+
+
+def held():
+    """The files that some process has open."""
+    out = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            for fd in os.scandir(f"/proc/{pid}/fd"):
+                try:
+                    out.add(os.readlink(fd.path))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return out
+
+
+def tend(git, open_files, dry):
+    lock, row = os.path.join(git, "objects", "maintenance.lock"), {}
+    try:
+        age = time.time() - os.stat(lock).st_mtime
+    except OSError:
+        age = None
+    if age is not None:
+        if age < OLD or lock in open_files:
+            return {"repository": git, "skipped": "git is at work there"}
+        row["dead_lock_days"] = round(age / 86400, 1)
+        if not dry:
+            os.unlink(lock)
+    before = loose(git)
+    if before > LOOSE:
+        row["loose_before"] = before
+        base = ["nice", "-n", "19", "ionice", "-c3", "git", f"--git-dir={git}", "-c", "pack.threads=2"]
+        for _ in range(0 if dry else ROUNDS):
+            for work in (["maintenance", "run", "--quiet", "--task=loose-objects"], ["prune-packed", "--quiet"]):
+                done = subprocess.run(base + work, capture_output=True, text=True)
+                if done.returncode:
+                    return {"repository": git, **row, "error": done.stderr.strip()[-300:]}
+            if loose(git) <= LOOSE:
+                break
+        row["loose_after"] = loose(git)
+    return {"repository": git, **row} if row else None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("roots", nargs="*", default=ROOTS)
+    ap.add_argument("--dry-run", action="store_true", help="say what it would do")
+    args = ap.parse_args()
+    began, repos, open_files = time.time(), repositories(args.roots), held()
+    rows = [r for r in (tend(g, open_files, args.dry_run) for g in repos) if r]
+    print(json.dumps({"ok": not any("error" in r for r in rows), "repositories": len(repos), "tended": rows,
+                      "seconds": round(time.time() - began, 1)}, indent=1))
+    return any("error" in r for r in rows)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
