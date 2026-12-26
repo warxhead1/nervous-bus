@@ -54,7 +54,7 @@ BINDS = {"let_declaration": "pattern", "parameter": "pattern", "closure_paramete
          "formal_parameters": None, "for_expression": "pattern", "match_pattern": None, "let_condition": "pattern", "as_pattern_target": None}
 IMPORTS = {"import_statement", "import_from_statement", "import_declaration", "use_declaration", "scoped_identifier", "scoped_type_identifier"}
 STRINGS = {"string", "string_literal", "interpreted_string_literal", "raw_string_literal", "template_string"}
-VERSION = 5
+VERSION = 6
 
 
 def git(root, *a):
@@ -91,7 +91,7 @@ def facts(job):
     from tree_sitter_language_pack import get_parser
     out, whole = [], [os.path.basename(path), 1, text.count(b"\n") + 1, False, set(), set(), set()]
     if lang not in ("python", "rust", "go"):                    # a test file of node, vitest or jest is one test
-        whole[3] = bool(re.search(r"[._-](test|spec|e2e)\.[cm]?[jt]sx?$", path))
+        whole[3] = bool(re.search(r"[._-](test|spec|e2e|smoke)\.[cm]?[jt]sx?$", path))
 
     words = set()
 

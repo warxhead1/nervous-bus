@@ -658,7 +658,30 @@ def save(db, m, keep_days=14):
     db.commit()
 
 
+def may_look(cwd=lambda pid: os.readlink(f"/proc/{pid}/cwd"), pids=None):
+    """Stop at once when most of the user's processes cannot be looked into. Rows without folders and disk traffic
+    look complete and are not."""
+    mine = pids if pids is not None else [int(p) for p in os.listdir("/proc") if p.isdigit() and own_process(p)]
+    seen = 0
+    for pid in mine:
+        try:
+            seen += bool(cwd(pid))
+        except OSError:
+            pass
+    if seen * 2 < len(mine):
+        raise SystemExit(f"can read /proc/<pid>/cwd of only {seen} of {len(mine)} processes. In a systemd user unit a Protect* or "
+                         "Private* option does that: it starts the process in its own user namespace.")
+
+
+def own_process(pid):
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 def run(path=DEFAULT_DB, every=2.0, minute=60.0, stop=lambda: False):
+    may_look()
     db, w = connect(path), Watch()
     w.tick()
     edge = time.monotonic() + minute

@@ -29,8 +29,10 @@ JSON on stdout. The first call in a repo parses it (up to 20 s for 4,000 tests),
   suite takes minutes. It merges them into one tree of its own and runs their picked tests, then the whole suite. That one
   green run counts for all of them. Nothing lands by itself: push `head` from `tree` to the trunk after `ok: true`.
 - **A lane that clashes** is under `left_out` with the files and the lane it clashes with. The others are judged without it.
-- **A red test** is under `red` with `whose`: send it only to that lane. `red_alone: false` means it failed in the crowd and
-  passed by itself, so it is a flaky test to repair. `red_on_the_trunk_too` belongs to the trunk, not to a lane.
+- **A red test** is under `red` with `whose`: send it only to that lane. `red_on_the_trunk_too` belongs to the trunk, not to a lane.
+- **`flaky`** failed in the crowd and passed by itself on the same tree. No lane caused it: repair the test. Its usual cause is
+  a fixed wait of a few seconds on a busy machine.
+- **`red_lines_of_no_known_test`** are failures that the map cannot place. Read them in `log` before you call the run good.
 - **`not_committed`** counts files that a lane has changed and not committed. The joint run did not see them.
 - **A page answers all questions in one opening.** Opening, settling and the first picture of a heavy page take longer than
   most questions. The brief asks for the list of questions first, then one script that answers all of them. The page is

@@ -137,6 +137,13 @@ class Together(unittest.TestCase):
         self.assertIn("skipped", r["full"])
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
 
+    def test_a_test_that_is_red_only_in_the_crowd_is_nobodys_and_a_red_line_without_a_known_test_is_kept(self):
+        self.save({"heat.py": "def warm(x):\n    return 1 + x\n", "odd.py": "def odd():\n    return 2\n"}, "warm")
+        crowd = "echo 'FAILED test_heat.py::test_warm - timed out'; echo 'FAIL shop_front: the door stays shut'; echo '2 failed'; exit 1"
+        code, r = self.together("warm", "--full", crowd)
+        self.assertEqual((code, r["red"], [x["test"] for x in r["flaky"]]), (1, [], ["test_warm"]), r)
+        self.assertEqual(r["red_lines_of_no_known_test"], ["FAIL shop_front: the door stays shut"])
+
     def test_good_lanes_pass_the_whole_suite_once_and_the_tree_holds_what_was_judged(self):
         self.save({"odd.py": "def odd():\n    return 2\n"}, "mend")
         self.save({"heat.py": "def warm(x):\n    return 1 + x\n"}, "same")

@@ -13,6 +13,7 @@ TREES = os.path.expanduser(os.environ.get("TEST_LENS_TREES", "~/data2/worktrees"
 LOGS = os.path.expanduser(os.environ.get("TEST_LENS_LOGS", "~/.cache/test-lens/together"))
 # A line of a runner's output that names something red: pytest, cargo, go, node's reporters, a gate's own FAIL lines.
 RED = re.compile(r"\bFAIL(?:ED)?\b|^\s*(?:✖|not ok\b)|^ERROR\b|\btest at ")
+SUMS = re.compile(r"^\W*(?:test result: )?FAILED\W*(?:\(|\d|$|\.)|^FAIL\s*$|^=+ .*failed|\b0 failed|failing tests:")    # a count, not a test
 FULL = (("scripts/gate.sh", "bash scripts/gate.sh"), ("gate.sh", "bash gate.sh"), ("Makefile", "make test"))
 NOTHING_RAN = (4, 5)                                             # pytest's exit codes for "no such file" and "no such test"
 
@@ -84,8 +85,8 @@ def run(tree, cmd, log):
 
 
 def reds(text, tests):
-    """The known tests that the red lines of a run name: {(file, name or ''): line}."""
-    by_name, by_file, found = defaultdict(list), defaultdict(list), {}
+    """({(file, name or ''): line} of the known tests that the red lines of a run name, the red lines that name none)."""
+    by_name, by_file, found, other = defaultdict(list), defaultdict(list), {}, []
     for d in tests:
         by_name[d["name"]].append(d)
         by_file[os.path.basename(d["file"])].append(d)
@@ -97,11 +98,13 @@ def reds(text, tests):
         named = [d for w in words if w not in by_file for d in by_name.get(w, []) if not files or os.path.basename(d["file"]) in files]
         for d in named:
             found.setdefault((d["file"], d["name"]), line.strip()[:200])
+        if not named and not files and not SUMS.search(line):
+            other.append(line.strip()[:200])
         if not named:
             for f in files:
                 found.setdefault((by_file[f][0]["file"], ""), line.strip()[:200])
     # A file that is red by one of its tests is not listed a second time as a whole.
-    return {k: v for k, v in found.items() if k[1] or not any(o[0] == k[0] and o[1] for o in found)}
+    return {k: v for k, v in found.items() if k[1] or not any(o[0] == k[0] and o[1] for o in found)}, other
 
 
 class Joint:
@@ -110,6 +113,7 @@ class Joint:
         self.repo, self.commands = repo, commands
         self.start, _ = repo.changed(base)
         self.tests = [d for d in repo.defs if d["test"]]
+        self.unsorted = []                                       # red lines that name no test the map knows
 
     def judge(self, cmd):
         """(seconds, what is red): whose change reaches it, and whether it is red again alone, here and on the trunk."""
@@ -117,8 +121,9 @@ class Joint:
         if not code:
             return s, []
         last = next((x.strip()[:200] for x in reversed(text.splitlines()) if x.strip()), f"exit {code}")
-        rows = []
-        for (f, name), line in (reds(text, self.tests) or {("", ""): last}).items():
+        rows, (known, other) = [], reds(text, self.tests)
+        self.unsorted += other
+        for (f, name), line in (known or {("", ""): last}).items():
             mine = [d for d in self.tests if d["file"] == f and name in ("", d["name"])]
             rows.append({"test": name or os.path.basename(f), "file": f, "says": line, "whose": self.whose(mine),
                          "again": self.commands(self.repo, mine)[0] if mine else cmd})
@@ -174,13 +179,16 @@ def together(root, lanes, base, full, Repo, commands):
             took, red = took + s, red + bad
         r["picked"] = {"run": picked, "s": round(took, 1)}
         full = full or next((c for f, c in FULL if os.path.exists(os.path.join(tree, f))), "")
-        if full in ("", "none") or any(not x["red_on_trunk"] for x in red):
+        if full in ("", "none") or any(not x["red_on_trunk"] and x["red_alone"] for x in red):
             r["full"] = {"run": full, "skipped": "no command for the whole suite: give --full" if full in ("", "none") else "something is red already"}
         else:
             s, bad = j.judge(full)
             red += [x for x in bad if x["again"] not in {o["again"] for o in red}]
             r["full"] = {"run": full, "s": s, "green": not bad}
-        r["red"] = [x for x in red if not x["red_on_trunk"]]
+        r["red"] = [x for x in red if not x["red_on_trunk"] and x["red_alone"]]
+        # Red in the crowd, green by itself on the same tree: nobody's change, but a test to repair.
+        r["flaky"] = [{k: v for k, v in x.items() if k in ("test", "file", "says", "again")} for x in red if not x["red_on_trunk"] and not x["red_alone"]]
+        r["red_lines_of_no_known_test"] = list(dict.fromkeys(j.unsorted))[:20]
         r["red_on_the_trunk_too"] = [x for x in red if x["red_on_trunk"]]
         r["ok"] = bool(r["full"].get("green"))
         return r

@@ -1,5 +1,6 @@
 """Findings, verdicts and briefs over a small recorded history; the meter's names and disk figures over a fake /proc."""
 import json
+import re
 import sqlite3
 import os
 import subprocess
@@ -230,6 +231,25 @@ class Names(unittest.TestCase):
         name = "tests/test_x.py::Served::test_the_two_addresses_have_a_write_at_the_next_read"
         self.assertIn("next_read", hl_work.suite_of("pytest", ["pytest", name]))
         self.assertNotIn("a1b2", hl_work.suite_of("x", ["x", "_".join(["sk", "live", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"])]))
+
+
+class Unit(unittest.TestCase):
+    def test_the_units_run_where_they_may_look_into_other_processes(self):
+        for unit in ("host-work", "host-load"):
+            text = (Path(__file__).parent / f"systemd/{unit}.service").read_text()
+            self.assertEqual([x for x in text.splitlines() if re.match(r"(Protect|Private|Restrict|Read(Write|Only)Paths|InaccessiblePaths|Temp)", x)], [], unit)
+
+    def test_a_recorder_that_may_not_look_says_so(self):
+        def only(*good):
+            def cwd(pid):
+                if pid not in good:
+                    raise PermissionError
+                return "/home/x"
+            return cwd
+        with self.assertRaises(SystemExit) as e:
+            hl_work.may_look(only(1), pids=[1, 2, 3])            # itself and its parent are always readable
+        self.assertIn("user namespace", str(e.exception))
+        hl_work.may_look(only(1, 2), pids=[1, 2, 3])
 
 
 class FakeProc(unittest.TestCase):
