@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
@@ -52,6 +53,53 @@ def _write_jsonl(path: Path, n_lines: int) -> int:
     body = "\n".join(_record(f"u{i}", f"line-{i}") for i in range(n_lines)) + "\n"
     path.write_text(body)
     return len(body.encode("utf-8"))
+
+
+class TestGrowthWhileCopying(unittest.TestCase):
+    """A line written between the copy and the next pass reaches the archive, also when it was the last one."""
+
+    def test_the_tail_is_not_lost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            f = src / "-p" / "s1.jsonl"
+            _write_jsonl(f, 2)
+            copy = ts._copy_full
+
+            def copy_then_grow(a, b):
+                n = copy(a, b)
+                with open(a, "a") as out:
+                    out.write(_record("late") + "\n")
+                return n
+
+            with mock.patch.object(ts, "_copy_full", copy_then_grow):
+                ts.sync_once(str(src), str(dst))
+            ts.sync_once(str(src), str(dst))
+            self.assertEqual((dst / "-p" / "s1.jsonl").read_bytes(), f.read_bytes())
+
+
+class TestClone(unittest.TestCase):
+    """On one btrfs or XFS filesystem the archive shares the blocks of the originals."""
+
+    def test_clones_follow_growth_and_outlive_the_original(self):
+        with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".snapshot-test-") as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            f, g = src / "-p" / "s1.jsonl", dst / "-p" / "s1.jsonl"
+            _write_jsonl(f, 500)
+            (Path(tmp) / "probe").write_text("")
+            if not ts._clone(str(f), str(Path(tmp) / "probe")):
+                self.skipTest("the home filesystem has no block clones")
+            ts.sync_once(str(src), str(dst))
+            self.assertEqual(g.read_bytes(), f.read_bytes())
+            with open(f, "a") as out:
+                out.write(_record("more") + "\n")
+            with mock.patch.object(ts.shutil, "copyfileobj", side_effect=AssertionError("copied")):
+                stats = ts.sync_once(str(src), str(dst))
+            self.assertEqual((stats["files_appended"], stats["bytes_copied"]), (1, len(_record("more")) + 1))
+            whole = f.read_bytes()
+            f.unlink()
+            ts.sync_once(str(src), str(dst))
+            self.assertEqual(g.read_bytes(), whole)
+            self.assertEqual([p.name for p in g.parent.iterdir()], ["s1.jsonl"])
 
 
 class TestFreshCopy(unittest.TestCase):

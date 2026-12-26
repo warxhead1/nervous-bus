@@ -256,6 +256,11 @@ appended to byte-for-byte; a rotation (inode change or shrink) is detected
 and re-copied; the destination is *never* shrunk or pruned (a vanished src
 file is a normal event, not an error and not a deletion in dst).
 
+Put the archive on the filesystem that holds `~/.claude/projects` when that is
+btrfs or XFS: each file is then a block clone of its original and takes no space
+until Claude Code deletes the original. A link at the default path is enough:
+`~/.cache/nervous-bus/reflex/transcripts -> ~/.local/state/nervous-bus/reflex-transcripts`.
+
 ```bash
 # One pass (used by the systemd timer):
 python3 adapters/reflex-recorder/transcript_snapshot.py --once

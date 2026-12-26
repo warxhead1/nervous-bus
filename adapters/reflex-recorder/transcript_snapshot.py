@@ -13,6 +13,10 @@ Per-file algorithm (append-only with rotation recovery):
 * Same inode, same size         -> no-op.
 * Different inode OR src shrank -> overwrite dst from src (rotation/truncation).
 
+When dst is on the same btrfs or XFS filesystem as src, every write above is a
+block clone of the whole src file: no bytes move, and the archive takes no space
+until the original is deleted. Anywhere else the bytes are copied as described.
+
 Destination is *never* shrunk or pruned; a src file disappearing is a *normal*
 event (often a successful reap), not an error and not a deletion in dst.
 """
@@ -20,6 +24,7 @@ event (often a successful reap), not an error and not a deletion in dst.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -52,6 +57,7 @@ def default_sources(dst_root: str = DEFAULT_DST) -> List[Tuple[str, str, str]]:
     ]
 
 MANIFEST_NAME = ".manifest.json"
+FICLONE = 0x40049409  # linux/fs.h: share all blocks of one file with another
 
 
 # ── manifest I/O ──────────────────────────────────────────────────────────────
@@ -150,16 +156,36 @@ def _stat_inode_size(path: str) -> Tuple[int, int]:
     return (os.stat(path).st_ino, os.stat(path).st_size)
 
 
+def _clone(src_path: str, dst_path: str) -> bool:
+    """Replace dst with a block clone of src. False when the filesystem cannot."""
+    tmp = f"{dst_path}.clone-{os.getpid()}"
+    try:
+        with open(src_path, "rb") as s, open(tmp, "wb") as d:
+            fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
+        os.replace(tmp, dst_path)
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
 def _copy_full(src_path: str, dst_path: str) -> int:
-    """Overwrite dst with src. Returns bytes written. Creates dst dir."""
+    """Overwrite dst with src. Returns the bytes dst gained. Creates dst dir."""
     os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    if _clone(src_path, dst_path):
+        return os.path.getsize(dst_path)
     with open(src_path, "rb") as s, open(dst_path, "wb") as d:
         shutil.copyfileobj(s, d)
     return os.path.getsize(dst_path)
 
 
 def _append_tail(src_path: str, dst_path: str, offset: int) -> int:
-    """Append src[offset:] to dst. Returns number of bytes appended."""
+    """Bring dst up to src, which grew past offset. Returns number of bytes gained."""
+    if _clone(src_path, dst_path):
+        return max(0, os.path.getsize(dst_path) - offset)
     with open(src_path, "rb") as s:
         s.seek(offset)
         chunk = s.read()
@@ -248,8 +274,8 @@ def sync_once(src_root: str = DEFAULT_SRC, dst_root: str = DEFAULT_DST) -> Dict[
                 # Preserve prior entry; we did not touch the file.
                 updated[rel] = {"inode": entry["inode"], "size": entry["size"]}
             else:
-                inode, size = _stat_inode_size(src_path)
-                updated[rel] = {"inode": inode, "size": size}
+                # The archive's own size: src may have grown since it was read, and that tail is still to come.
+                updated[rel] = {"inode": os.stat(src_path).st_ino, "size": os.path.getsize(dst_path)}
 
     # Always persist — even an empty pass leaves an on-disk record of truth.
     try:
