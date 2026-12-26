@@ -1,0 +1,20 @@
+[Unit]
+Description=nervous-bus kinds-of-work load recorder, one row per lane and test job (read-only)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/projects/nervous-bus/adapters/host-load/who-is-loading --watch
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+ProtectHome=read-only
+ReadWritePaths=%h/.cache/nervous-bus
+PrivateTmp=true
+CPUQuota=10%
+MemoryMax=160M
+IOWeight=20
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+SyslogIdentifier=nervous-host-work
+
+[Install]
+WantedBy=default.target

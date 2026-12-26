@@ -1,0 +1,10 @@
+[Unit]
+Description=Walk the lanes that wrote to disk since the last walk
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=20min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

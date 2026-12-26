@@ -1,0 +1,414 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["tree-sitter-language-pack==0.9.*"]
+# ///
+"""test-lens: which tests can a change reach, what do they cost, and what do they run.
+
+  test-lens pick [--base REF] [--depth N]   tests that name the changed code, straight or through N-1 others, with their
+                                            last times and the commands that run only them. The rest is for the lead's
+                                            full run.
+  test-lens map NAME | FILE                 tests that reach one function, type or file
+  test-lens top [--days N] [--unit U]       slowest tests of this repo by time spent, from the recorded runs
+
+The map comes from the syntax tree of every tracked Python, Rust, Go, JavaScript and TypeScript file: which
+definition names which other one. A file is parsed once per content (git blob), so a later call takes a second.
+A name means the definition in its own file, else one in a file that this file imports or names in a string (a
+script it starts, a module it loads); in Go, one of its own package; in Rust, one of a crate that the file names. It can name a test too many, and it misses
+what goes through reflection, data files or a method of a type that the file never names. That is why the lead still runs
+everything once. Times and the functions a test was seen in come from ~/data2/buildtrace/tests (the buildtrace
+shim writes them for go test, cargo test, nextest and pytest). JSON on stdout. Runs no test itself.
+"""
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from collections import defaultdict, deque
+
+LANG = {".py": "python", ".rs": "rust", ".go": "go", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+        ".jsx": "javascript", ".ts": "typescript", ".mts": "typescript", ".tsx": "tsx"}
+JS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx")
+FAMILY = {".py": (".py",), **{e: JS for e in JS}}                # which files can import one of this kind
+DEFS = {"function_definition", "class_definition", "function_item", "struct_item", "enum_item", "trait_item", "const_item",
+        "static_item", "type_item", "macro_definition", "function_signature_item", "function_declaration", "method_declaration",
+        "type_spec", "const_spec", "var_spec", "class_declaration", "method_definition", "generator_function_declaration",
+        "interface_declaration", "type_alias_declaration", "enum_declaration", "variable_declarator", "assignment"}
+IDENT = {"identifier", "type_identifier", "field_identifier", "property_identifier", "shorthand_field_identifier"}
+CACHE = os.path.expanduser(os.environ.get("TEST_LENS_CACHE", "~/.cache/test-lens/facts.sqlite3"))
+RUNS = os.path.expanduser(os.environ.get("BUILDTRACE_TESTS_DIR", "~/data2/buildtrace/tests"))
+# Definitions that count only at the top of a file: below that they are local variables.
+TOP_ONLY = {"assignment", "variable_declarator", "var_spec", "const_spec"}
+# Where a syntax tree binds a local name: node type -> its field, or None for every name in it.
+BINDS = {"let_declaration": "pattern", "parameter": "pattern", "closure_parameters": None, "short_var_declaration": "left",
+         "parameter_declaration": "name", "range_clause": "left", "var_spec": "name", "const_spec": "name", "assignment": "left", "for_statement": "left",
+         "for_in_clause": "left", "for_in_statement": "left", "parameters": None, "lambda_parameters": None, "variable_declarator": "name",
+         "formal_parameters": None, "for_expression": "pattern", "match_pattern": None, "let_condition": "pattern", "as_pattern_target": None}
+IMPORTS = {"import_statement", "import_from_statement", "import_declaration", "use_declaration", "scoped_identifier", "scoped_type_identifier"}
+STRINGS = {"string", "string_literal", "interpreted_string_literal", "raw_string_literal", "template_string"}
+VERSION = 5
+
+
+def git(root, *a):
+    return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, check=True).stdout
+
+
+def name_of(node):
+    n = node.child_by_field_name("name") or (node.child_by_field_name("left") if node.type == "assignment" else None)
+    return n.text.decode("utf-8", "replace") if n is not None and n.type in IDENT else None
+
+
+def stem(path):
+    """The word by which other files name this one: `create-paint` for ui/create-paint.mjs, the folder for an index file."""
+    parts = path.strip("/").split("/")
+    base = re.sub(r"\.(py|rs|go|[cm]?[jt]sx?)$", "", parts[-1])
+    if base in ("mod", "lib", "main", "index", "__init__") and len(parts) > 1:
+        return parts[-3].replace("-", "_") if parts[-2] == "src" and len(parts) > 2 else parts[-2]
+    return base
+
+
+def is_test(lang, path, node, name, marks):
+    base = os.path.basename(path)
+    if lang == "python":
+        return name.startswith("test") and node.type == "function_definition" and (base.startswith("test_") or base.endswith("_test.py"))
+    if lang == "go":
+        return base.endswith("_test.go") and bool(re.match(r"(Test|Fuzz|Example|Benchmark)([A-Z_]|$)", name))
+    return lang == "rust" and any(re.search(r"\b(test|rstest|test_case|proptest)\b", m) for m in marks)
+
+
+def facts(job):
+    """[[name, first line, last line, is a test, [names it uses]]] of one file. Lines count from 1. The first entry is
+    the file itself, and it also has the words by which the file names other files."""
+    lang, path, text = job
+    from tree_sitter_language_pack import get_parser
+    out, whole = [], [os.path.basename(path), 1, text.count(b"\n") + 1, False, set(), set(), set()]
+    if lang not in ("python", "rust", "go"):                    # a test file of node, vitest or jest is one test
+        whole[3] = bool(re.search(r"[._-](test|spec|e2e)\.[cm]?[jt]sx?$", path))
+
+    words = set()
+
+    def bind(node, into):
+        if node.type == "identifier" or node.type == "shorthand_property_identifier_pattern":
+            into.add(node.text.decode("utf-8", "replace"))
+        for c in node.named_children:
+            if "type" not in c.type:
+                bind(c, into)
+
+    def walk(node, inside, depth):
+        marks = []
+        for c in node.named_children:
+            if c.type == "attribute_item":
+                marks.append(c.text.decode("utf-8", "replace"))
+                continue
+            here, name = inside, None
+            if c.type in IMPORTS:
+                said = c.text.decode("utf-8", "replace")
+                words.update(re.findall(r"[\w-]+", said) + (["*"] if "::*" in said else []))
+            elif c.type in STRINGS and c.end_byte - c.start_byte < 200:
+                m = re.fullmatch(r"\W{0,3}([\w./@${}-]+)\W{0,3}", c.text.decode("utf-8", "replace"))
+                if m:
+                    words.add('"' + stem(m[1]))
+            if c.type in DEFS and (c.type not in TOP_ONLY or inside is whole):
+                name = name_of(c)
+            if name:
+                first = c.start_point[0] + 1 - len(marks)
+                here = [name, first, c.end_point[0] + 1, is_test(lang, path, c, name, marks), set(), set(), set()]
+                out.append(here)
+                inside[4].add(name)
+            if c.type in BINDS and here[5] is not None and c.type not in ("var_spec", "const_spec", "assignment", "variable_declarator") or (
+                    c.type in BINDS and inside is not whole):
+                part = c.child_by_field_name(BINDS[c.type]) if BINDS[c.type] else c
+                if part is not None:
+                    bind(part, here[5])
+            if c.type in ("field_identifier", "property_identifier") or c.type == "identifier" and node.type == "attribute" and node.child_by_field_name("attribute") == c:
+                # A field is no function. A method is named where it is called.
+                up = node.parent
+                if up is not None and (up.type in ("call", "call_expression", "generic_function") or node.type in ("method_definition", "method_declaration")):
+                    here[6].add(c.text.decode("utf-8", "replace"))
+            elif c.type in IDENT:
+                here[4].add(c.text.decode("utf-8", "replace"))
+            elif c.named_child_count and depth < 400:
+                walk(c, here, depth + 1)
+            if c.type not in ("line_comment", "block_comment", "comment"):
+                marks = []
+
+    walk(get_parser(lang).parse(text).root_node, whole, 0)
+    got = [[n, a, b, t, sorted(((u - local) | called) - {n})] for n, a, b, t, u, local, called in [whole] + out]
+    got[0].append(sorted(words))
+    return got
+
+
+def package_of(path, homes):
+    """The nearest folder with a manifest: a crate, a Go package's own folder, or a Python or npm package."""
+    d = os.path.dirname(path)
+    if path.endswith(".go"):
+        return d
+    while d and d not in homes:
+        d = os.path.dirname(d)
+    return d
+
+
+class Repo:
+    def __init__(self, root):
+        self.root = git(root, "rev-parse", "--show-toplevel").strip()
+        listed = [line.split("\t", 1) for line in git(self.root, "ls-files", "-s").splitlines()]
+        blobs = {p: meta.split()[1] for meta, p in listed if os.path.splitext(p)[1] in LANG and meta.startswith("100")}
+        self.homes = {os.path.dirname(p) for _, p in listed if os.path.basename(p) in ("Cargo.toml", "package.json", "pyproject.toml", "setup.py")}
+        # What differs from the index, and new files: their blob is what is on disk now.
+        for p in git(self.root, "ls-files", "-m", "-o", "--exclude-standard").splitlines():
+            full = os.path.join(self.root, p)
+            if os.path.splitext(p)[1] in LANG:
+                blobs.pop(p, None)
+                if os.path.isfile(full):
+                    st = os.stat(full)
+                    blobs[p] = f"disk:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+        self.crates = {}                                        # folder of a Cargo.toml -> the crate's name
+        self.words = {}                                         # file -> the words it names other files by
+        self.defs = self.load(blobs)
+        self.at, self.users = defaultdict(list), defaultdict(set)
+        for n, d in enumerate(self.defs):
+            self.at[d["name"]].append(n)
+        known = set(self.at)
+        for n, d in enumerate(self.defs):
+            for u in d["uses"]:
+                if u in known:
+                    for m in self.meant(d, u):
+                        if m != n:
+                            self.users[m].add(n)
+
+    def load(self, blobs):
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        db = sqlite3.connect(CACHE, timeout=20)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE IF NOT EXISTS f(key TEXT PRIMARY KEY, facts TEXT, used REAL) WITHOUT ROWID")
+        key = lambda p: f"{VERSION}:{LANG[os.path.splitext(p)[1]]}:{os.path.basename(p)}:{blobs[p]}"
+        have = {}
+        keys = {key(p): p for p in blobs}
+        for k, f in db.execute("SELECT key, facts FROM f"):
+            if k in keys:
+                have[k] = f
+        todo = []
+        for k, p in keys.items():
+            if k not in have:
+                with open(os.path.join(self.root, p), "rb") as fh:
+                    text = fh.read()
+                if len(text) < 2_000_000:
+                    todo.append((k, (LANG[os.path.splitext(p)[1]], p, text)))
+        if len(todo) > 40:
+            with concurrent.futures.ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+                done = list(pool.map(facts, [j for _, j in todo], chunksize=8))
+        else:
+            done = [facts(j) for _, j in todo]
+        for (k, _), f in zip(todo, done):
+            have[k] = json.dumps(f)
+        db.executemany("INSERT OR REPLACE INTO f VALUES(?,?,?)", [(k, have[k], time.time()) for k, _ in todo])
+        db.execute("DELETE FROM f WHERE used < ?", (time.time() - 30 * 86400,))
+        db.commit()
+        out = []
+        for p in blobs:
+            got = json.loads(have.get(key(p), "[]"))
+            self.words[p] = set(got[0].pop()) if got else set()
+            for n, a, b, t, uses in got:
+                out.append({"file": p, "name": n, "from": a, "to": b, "test": t, "uses": uses, "pkg": package_of(p, self.homes)})
+        return out
+
+    def meant(self, d, name):
+        """The definitions that `name` can mean inside `d`: those of its own file, else of the files it names."""
+        all_ = self.at[name]
+        own = [n for n in all_ if self.defs[n]["file"] == d["file"]]
+        if own:
+            return own
+        words, ext = self.words[d["file"]], os.path.splitext(d["file"])[1]
+
+        def names(there):
+            f, near = there["file"], there["pkg"] == d["pkg"]
+            if os.path.splitext(f)[1] == ".rs" == ext:
+                return (near or self.crate(there["pkg"]).replace("-", "_") in words) and (
+                    stem(f) in words or name in words or (not near and "*" in words))
+            if f.endswith(".go") and ext == ".go":
+                return near or os.path.basename(there["pkg"]) in words
+            # Another language can be started or loaded by its file name, never imported.
+            return '"' + stem(f) in words or (ext in FAMILY.get(os.path.splitext(f)[1], ()) and stem(f) in words)
+        return [n for n in all_ if names(self.defs[n])]
+
+    def crate(self, pkg):
+        if pkg not in self.crates:
+            try:
+                with open(os.path.join(self.root, pkg, "Cargo.toml"), encoding="utf-8") as fh:
+                    self.crates[pkg] = re.search(r'^\s*name\s*=\s*"([^"]+)"', fh.read(), re.M)[1]
+            except (OSError, TypeError):
+                self.crates[pkg] = os.path.basename(pkg)
+        return self.crates[pkg]
+
+    def reach(self, start, depth):
+        """test -> how many steps away it is from the nearest of `start`."""
+        far, todo = {n: 0 for n in start}, deque(start)
+        while todo:
+            n = todo.popleft()
+            if far[n] >= depth:
+                continue
+            for u in self.users[n]:
+                if u not in far:
+                    far[u] = far[n] + 1
+                    todo.append(u)
+        return {n: s for n, s in far.items() if self.defs[n]["test"]}
+
+    def changed(self, base):
+        """(definitions the diff touches, changed files that no definition explains)."""
+        hits, loose = set(), []
+        by_file = defaultdict(list)
+        for n, d in enumerate(self.defs):
+            by_file[d["file"]].append(n)
+        path, spans = None, defaultdict(list)
+        for line in git(self.root, "diff", "-U0", "--no-color", "--no-ext-diff", base).splitlines():
+            if line.startswith("+++ "):
+                path = line[6:] if line.startswith("+++ b/") else None
+            elif line.startswith("--- a/"):
+                spans[line[6:]] += []
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            if m and path:
+                a, c = int(m[1]), int(m[2] or 1)
+                spans[path].append((a, a + max(c, 1) - 1))
+        for p in git(self.root, "ls-files", "-o", "--exclude-standard").splitlines():
+            spans[p].append((1, 10 ** 9))
+        for p, where in spans.items():
+            found = set()
+            for a, b in where:
+                inside = [n for n in by_file.get(p, []) if self.defs[n]["from"] <= b and self.defs[n]["to"] >= a]
+                small = [n for n in inside if not any(
+                    m != n and self.defs[n]["from"] <= self.defs[m]["from"] and self.defs[m]["to"] <= self.defs[n]["to"]
+                    and self.defs[m]["from"] <= a and self.defs[m]["to"] >= b for m in inside)]
+                found |= {n for n in small if self.defs[n]["name"] != os.path.basename(p) or self.defs[n]["test"]}
+            hits |= found
+            if not found:
+                loose.append(p)
+        return hits, sorted(loose)
+
+
+def runs(root, days):
+    """Recorded test runs of this repo, any of its worktrees: [record]."""
+    try:
+        common = os.path.realpath(os.path.join(root, git(root, "rev-parse", "--git-common-dir").strip()))
+    except subprocess.CalledProcessError:
+        return []
+    known, out = {}, []
+    for f in sorted(glob.glob(os.path.join(RUNS, "tests-*.jsonl"))):
+        if os.path.getmtime(f) < time.time() - days * 86400:
+            continue
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                d = r.get("root") or r.get("cwd") or ""
+                if d not in known:
+                    try:
+                        known[d] = os.path.realpath(os.path.join(d, git(d, "rev-parse", "--git-common-dir").strip())) == common
+                    except (subprocess.CalledProcessError, OSError):
+                        known[d] = False
+                if known[d]:
+                    out.append(r)
+    return out
+
+
+def leaf(test):
+    """`a::b::case[1]`, `TestX/sub` and `f.py::T::case` all end in the name of the function."""
+    return re.split(r"::", re.sub(r"\[.*", "", test).split("/")[0] if "::" not in test else re.sub(r"\[.*", "", test))[-1].split("/")[0]
+
+
+def times(records):
+    out = defaultdict(lambda: {"ms": 0.0, "runs": 0, "total_ms": 0.0, "seen": [], "unit": "", "lang": ""})
+    for r in records:
+        for t in r.get("tests") or []:
+            o = out[t[0]]
+            o.update(ms=t[1], runs=o["runs"] + 1, total_ms=o["total_ms"] + t[1], unit=r.get("unit", ""), lang=r.get("lang", ""))
+            o["seen"] = (r.get("seen") or {}).get(t[0]) or o["seen"]
+    return out
+
+
+def commands(repo, tests):
+    """One command per package that runs only these tests."""
+    by = defaultdict(list)
+    for d in tests:
+        by[(LANG[os.path.splitext(d["file"])[1]], d["pkg"])].append(d)
+    out = []
+    for (lang, pkg), ds in sorted(by.items()):
+        names, files = sorted({d["name"] for d in ds}), sorted({d["file"] for d in ds})
+        if lang == "rust":
+            out.append(f"cargo test -p {repo.crate(pkg)} -- {' '.join(names)}")
+        elif lang == "go":
+            out.append(f"go test ./{pkg} -run '^({'|'.join(names)})$'")
+        elif lang == "python":
+            out.append(f"python3 -m pytest -q {' '.join(files)} -k '{' or '.join(names)}'")
+        else:
+            unit = [f for f in files if ".test." in f]
+            out += [f"node --test {' '.join(unit)}"] if unit else []
+            out += [f"node {f}" for f in files if f not in unit]
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("do", choices=["pick", "map", "top"])
+    ap.add_argument("what", nargs="?")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--base", default="", help="default: where the branch left origin's trunk")
+    ap.add_argument("--depth", type=int, default=2, help="steps from the change to a test: 0 the test itself, 1 it names the changed code")
+    ap.add_argument("--days", type=float, default=14)
+    ap.add_argument("--unit")
+    ap.add_argument("--top", type=int, default=40)
+    a = ap.parse_args(argv)
+    root = git(a.repo, "rev-parse", "--show-toplevel").strip()
+    cost = times(runs(root, a.days))
+    if a.do == "top":
+        rows = sorted(((n, t) for n, t in cost.items() if not a.unit or t["unit"] == a.unit), key=lambda x: -x[1]["total_ms"])[:a.top]
+        print(json.dumps({"tests_known": len(cost), "slowest": [
+            {"test": n, "unit": t["unit"], "lang": t["lang"], "last_ms": t["ms"], "runs": t["runs"], "total_s": round(t["total_ms"] / 1000, 2),
+             **({"seen_in": t["seen"][:6]} if t["seen"] else {})} for n, t in rows]}, indent=1))
+        return 0
+    repo = Repo(root)
+    by_leaf = defaultdict(float)
+    for n, t in cost.items():
+        by_leaf[leaf(n)] = max(by_leaf[leaf(n)], t["ms"])
+    if a.do == "map":
+        if not a.what:
+            ap.error("map needs a name or a file")
+        start, loose = {n for n, d in enumerate(repo.defs) if a.what in (d["name"], d["file"])}, []
+        if not start:
+            print(json.dumps({"error": f"no definition or tracked file is called {a.what}"}))
+            return 1
+    else:
+        base = a.base
+        if not base:
+            trunk = next((b for b in ("origin/HEAD", "origin/main", "origin/master", "main") if subprocess.run(
+                ["git", "-C", root, "rev-parse", "-q", "--verify", b], capture_output=True).returncode == 0), "HEAD")
+            base = git(root, "merge-base", "HEAD", trunk).strip()
+        start, loose = repo.changed(base)
+    far, wide = repo.reach(start, a.depth), repo.reach(start, 6)
+    # A test that was seen running a changed function belongs to it, whatever the names say.
+    changed = {f"{repo.defs[n]['file']}:{repo.defs[n]['name']}" for n in start}
+    seen = {leaf(t) for t, c in cost.items() if changed & set(c["seen"])}
+    for n, d in enumerate(repo.defs):
+        if d["test"] and d["name"] in seen:
+            far.setdefault(n, 1)
+    tests = sorted(far, key=lambda n: (far[n], repo.defs[n]["file"], repo.defs[n]["from"]))
+    known = sum(1 for d in repo.defs if d["test"])
+    print(json.dumps({
+        "changed": sorted(changed)[:40], "tests": len(tests), "of": known,
+        "tests_within_steps": {k: sum(1 for v in wide.values() if v <= k) for k in range(7)},
+        "known_s": round(sum(by_leaf.get(repo.defs[n]["name"], 0) for n in tests) / 1000, 2),
+        "run": commands(repo, [repo.defs[n] for n in tests]),
+        "picked": [{"test": repo.defs[n]["name"], "file": f"{repo.defs[n]['file']}:{repo.defs[n]['from']}", "steps": far[n],
+                    "last_ms": by_leaf.get(repo.defs[n]["name"])} for n in tests[:a.top]],
+        "for_the_full_run": loose[:40]}, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

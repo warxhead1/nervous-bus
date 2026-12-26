@@ -26,7 +26,7 @@ stages=(
   "python3 -m unittest discover -s adapters/argshape -p test_*.py"
   "python3 -m unittest discover -s adapters/system-resource -p test_*.py"
   "python3 -m unittest discover -s adapters/gate-receipt -p test_*.py"
-  "python3 -m pytest -q -p no:cacheprovider adapters/grove adapters/lessons"
+  "python3 -m pytest -q -p no:cacheprovider adapters/grove adapters/lessons adapters/test-lens"
   "python3 tools/setup.py test"
 )
 pids=()

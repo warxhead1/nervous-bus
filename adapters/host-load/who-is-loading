@@ -8,6 +8,7 @@
   who-is-loading --html out.html [--hours 6]   render PSI + stacked per-project graphs from history
   who-is-loading --agents [--hours N]   per agent session (claude/codex/orca worktree) load and orphans
   who-is-loading --who TEXT      every process whose agent/project/command contains TEXT
+  who-is-loading --watch         the 2 s recorder of kinds of work, lanes and commands (host-work.service). Read it with `stalls`
   who-is-loading --tune [--hours N]   history distributions and the fire rate of each pressure threshold
 
 CPU: NOW is the short sample window; AVG integrates every process (pid+starttime, children included)
@@ -45,10 +46,15 @@ def main(argv=None):
     ap.add_argument("--emit-dry-run", action="store_true", help="like --emit but print instead of publishing")
     ap.add_argument("--tune", action="store_true",
                     help="print recorded-history distributions and each pressure threshold's fire rate")
+    ap.add_argument("--watch", action="store_true", help="record kinds of work every 2 s until stopped")
     ap.add_argument("--db", default=str(hl_store.DEFAULT_DB))
     ap.add_argument("--retention-days", type=int, default=7)
     args = ap.parse_args(argv)
 
+    if args.watch:
+        import hl_work
+        hl_work.run()
+        return 0
     hours = args.hours or 6.0
     if args.tune:
         import hl_tune

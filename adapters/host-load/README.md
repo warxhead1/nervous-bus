@@ -19,6 +19,30 @@ History comes from `systemd/host-load.timer` (copy both units to `~/.config/syst
 `systemctl --user daemon-reload`, `systemctl --user enable --now host-load.timer`). 7-day retention.
 The unit runs `--record --emit`; one run takes about 6 s wall, 1 s CPU (CPUQuota 15%).
 
+## Stalls: which work costs the lanes time
+
+`who-is-loading` answers who uses the machine now. `stalls` answers what made the lanes wait, and what is known about
+each cause (skill: `skills/stalls`).
+
+    stalls list --hours 1       # causes, most cost first
+    stalls next --by <lane>     # the costliest open one, as a brief for an agent
+    stalls shared               # same command, same folder or same file in several lanes
+    stalls settle <key> ...     # fixed, limit or wrong, each with its proof
+    stalls check                # what the meter saw after each verdict
+
+- `hl_work.py` (`host-work.service`) samples every 2 s and writes one row a minute for each project, lane, kind of work and
+  command: core-seconds, memory held, bytes moved, folders written. About 2% of one core.
+- `hl_space.py` (`host-space.timer`) walks the disks lane by lane, and a lane again only after it wrote 100 MB or more. The first
+  pass over a full disk takes about an hour of low-priority reads.
+- `hl_stalls.py` splits each minute's measured wait (`/proc/pressure`) over what used the resource in that minute, and keeps
+  the verdicts in `~/.local/state/nervous-bus/host-load/stalls.sqlite3`. There is no threshold: a cause ranks by its cost.
+- `hl_playbook.py` and `hl_brief.py` turn a cause into a prompt.
+- `~/.config/nervous-bus/host-load/cleaners.json` names which timer empties which folder:
+  `[{"match": "<path glob>", "by": "<unit>", "rule": "<when>"}]`.
+
+Install: copy `systemd/host-work.service` and `systemd/host-space.*` to `~/.config/systemd/user/`, then
+`systemctl --user daemon-reload` and `systemctl --user enable --now host-work.service host-space.timer`.
+
 ## CPU: NOW vs AVG
 
 NOW is the short sample window. AVG integrates every process, keyed by (pid, start time), over the whole

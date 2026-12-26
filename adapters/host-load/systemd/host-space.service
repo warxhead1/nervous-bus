@@ -1,0 +1,18 @@
+[Unit]
+Description=nervous-bus disk walk: which lane holds how much disk, and which files lie there twice (read-only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/projects/nervous-bus/adapters/host-load/stalls space --budget 120
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+ProtectHome=read-only
+ReadWritePaths=%h/.cache/nervous-bus
+PrivateTmp=true
+CPUQuota=50%
+MemoryMax=600M
+IOWeight=10
+Nice=15
+TimeoutStartSec=15min
+UMask=0077
+SyslogIdentifier=nervous-host-space

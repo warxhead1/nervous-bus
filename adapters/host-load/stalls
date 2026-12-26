@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""stalls: what costs the lanes the most time and disk, and what is known about each cause.
+
+  stalls list [--hours N] [--resource R] [--all]   findings, most cost first (open ones; --all adds the settled)
+  stalls next [--resource R] [--by LANE]           the costliest open finding as a prompt; --by marks it as taken
+  stalls brief KEY                                 one finding as a prompt for an agent
+  stalls show KEY                                  one finding with its verdicts, as JSON
+  stalls settle KEY fixed --did .. --after N [--commit SHA] [--before N]
+  stalls settle KEY limit --why .. --best N --tried .. --unless ..
+  stalls settle KEY wrong --why .. --cause ..
+  stalls settle KEY open|taken [--by LANE]
+  stalls check                                     every settled finding against what the meter saw since
+  stalls shared                                    same command, same folder or same file in several lanes
+  stalls space [--budget S]                        walk the disks for S seconds (the timer calls this)
+
+JSON on stdout, except `brief` and `next`. --hours is 24 unless given. What a cost is: hl_stalls.py.
+It writes only its own verdicts and the disk table. It never stops, slows or deletes anything.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import hl_brief  # noqa: E402
+import hl_space  # noqa: E402
+import hl_stalls  # noqa: E402
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("do", choices=["list", "next", "brief", "show", "settle", "check", "shared", "space"])
+    ap.add_argument("key", nargs="?")
+    ap.add_argument("verdict", nargs="?", choices=sorted(hl_stalls.NEEDS))
+    ap.add_argument("--hours", type=float, default=24.0)
+    ap.add_argument("--resource", choices=sorted(hl_stalls.UNIT))
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--top", type=int, default=12, help="findings per resource in `list`")
+    ap.add_argument("--budget", type=float, default=120.0)
+    for n in ("did", "why", "tried", "unless", "cause", "commit", "by"):
+        ap.add_argument(f"--{n}")
+    for n in ("before", "after", "best"):
+        ap.add_argument(f"--{n}", type=float)
+    a = ap.parse_args(argv)
+    if a.do == "space":
+        print(json.dumps(hl_space.refresh(hl_space.connect(), a.budget)))
+        return 0
+    if a.do in ("brief", "show", "settle") and not a.key or a.do == "settle" and not a.verdict:
+        ap.error(f"{a.do} needs a key" + (" and a verdict" if a.do == "settle" else ""))
+    meter, db = hl_stalls.Meter(time.time() - a.hours * 3600), hl_stalls.state_db()
+    if a.do == "settle":
+        given = {n: getattr(a, n) for n in ("did", "why", "tried", "unless", "cause", "commit", "by", "before", "after", "best")}
+        try:
+            print(json.dumps(hl_stalls.settle(db, a.key, a.verdict, given, meter)))
+        except ValueError as e:
+            print(f"stalls: {e}", file=sys.stderr)
+            return 2
+        return 0
+    if a.do == "shared":
+        print(json.dumps(hl_stalls.shared(meter), indent=1))
+        return 0
+    found = [f for f in hl_stalls.findings(meter, db) if not a.resource or f["key"].startswith(a.resource + "/")]
+    if a.do in ("list", "check"):
+        if a.do == "check":
+            rows = [f for f in found if f.get("verdict", {}).get("verdict") in ("fixed", "limit")]
+        else:
+            count, rows = {}, []
+            for f in found:
+                res = f["key"].split("/")[0]
+                if (a.all or hl_stalls.is_open(f)) and count.get(res, 0) < a.top and (f["cost"] > 0 or a.all):
+                    count[res] = count.get(res, 0) + 1
+                    rows.append({k: v for k, v in f.items() if k not in ("worst", "verdict")} if not a.all else f)
+        minutes = len(meter.host)
+        print(json.dumps({"hours": round(minutes / 60, 1), "disks": meter.disk_state(), "findings": rows}, indent=1))
+        return 0
+    if a.do == "next":
+        # Time that every lane loses comes before disk space, which has a unit of its own.
+        rows = [f for f in found if hl_stalls.is_open(f) and f["cost"] > 0 and (a.resource or not f["key"].startswith("space/"))
+                and not f["key"].split("/")[1].startswith("unit:")]
+        rows.sort(key=lambda f: -f["cost"])
+        a.key = rows[0]["key"] if rows else None
+        if a.key and a.by:
+            hl_stalls.settle(db, a.key, "taken", {"by": a.by})
+    f = next((f for f in found if f["key"] == a.key), None)
+    if f is None:
+        print(f"stalls: no finding {a.key or 'is open'} in the last {a.hours:g} h", file=sys.stderr)
+        return 1
+    if a.do == "show":
+        print(json.dumps({**f, "history": hl_stalls.events(db, a.key)}, indent=1))
+    else:
+        sys.stdout.write(hl_brief.brief(f, meter, hl_stalls.events(db)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
