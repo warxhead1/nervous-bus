@@ -70,6 +70,12 @@ class Recorded(unittest.TestCase):
         got = self.found()
         self.assertEqual((got["disk/game/build"]["cost"], got["disk/game/git"]["cost"]), (12.8, 3.2))
 
+    def test_disk_traffic_that_nobody_accounts_for_is_charged_to_nobody(self):
+        use = [("meter", "main", "service", "who-is-loading", 1, 0, 0, 0.0, 5.0)]
+        self.save(minute(NOW, use, io_full=20, disks=[("nvme1n1", 900.0, 95.0, 50, 1, 30), ("nvme2n1", 0.0, 0.0, 0, 0, 0)]))
+        self.assertEqual(self.found()["disk/meter/service"]["cost"], 0.4)  # 80 lane-s x 5 MB of 995
+        self.assertEqual(self.meter().disk_seen(), 0.01)
+
     def test_the_chip_is_charged_by_each_commands_own_graphics_time(self):
         page = lambda lane, s: ("game", lane, "browser", f"node {lane}.mjs", 1, 100.0, 0, 0, 0, s)
         self.save(minute(NOW, [page("a", 30.0), page("b", 10.0), ("game", "c", "build", "cargo build", 50, 100.0, 0, 0, 0, 0.0)], gpu_busy=48.0))

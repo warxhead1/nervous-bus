@@ -73,7 +73,7 @@ def main(argv=None):
                     count[res] = count.get(res, 0) + 1
                     rows.append({k: v for k, v in f.items() if k not in ("worst", "verdict")} if not a.all else f)
         minutes = len(meter.host)
-        print(json.dumps({"hours": round(minutes / 60, 1), "disks": meter.disk_state(), "findings": rows}, indent=1))
+        print(json.dumps({"hours": round(minutes / 60, 1), "disks": meter.disk_state(), "disk_traffic_named": meter.disk_seen(), "findings": rows}, indent=1))
         return 0
     if a.do == "next":
         # Time that every lane loses comes before disk space, which has a unit of its own.

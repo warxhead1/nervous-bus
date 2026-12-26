@@ -10,7 +10,8 @@ resource  unit     how the cost is charged
 memory    lane-s   seconds in which every task waited for memory (PSI full) x agents at work in that minute, split
                    over what held more memory than it does in calm minutes
 disk      lane-s   seconds in which every task waited for a disk, less those that memory explains (a machine that
-                   swaps waits for its disk), x agents, split by the MB each command moved
+                   swaps waits for its disk), x agents, split by the MB each command moved. Traffic on the disks
+                   that no command accounts for keeps its share, and nobody is charged for it.
 cpu       s        seconds in which some task waited for a core, split by the core-seconds used. Not multiplied:
                    one task that waits does not stop the lanes.
 gpu       s        seconds the graphics chip with a counter worked, split by each command's own graphics time. Every
@@ -91,6 +92,7 @@ class Meter:
                 for u in rows:
                     calm[(u["project"], u["op"], u["what"])].append(u["mem_mb"])
         base = {k: median(v) for k, v in calm.items()}
+        moved = self.moved()
         for ts, rows in minutes.items():
             h = self.host.get(ts)
             if not h:
@@ -102,6 +104,8 @@ class Meter:
                     "disk": size["disk"], "cpu": lambda u: u["core_s"], "gpu": size["gpu"]}
             for res, seconds in stall.items():
                 total = sum(part[res](u) for u in rows)
+                if res == "disk":
+                    total = max(total, moved.get(ts, 0.0))
                 for u in rows:
                     cost = seconds * part[res](u) / total if total else 0.0
                     if size[res](u) > 0:
@@ -120,6 +124,18 @@ class Meter:
             for u in r["units"]:
                 out.append(("space", project, kind, "", u["lane"], self.until, u["mb"] / 1000, u["mb"] / 1000))
         return out
+
+    def moved(self):
+        """{minute: MB that all disks moved}"""
+        out = defaultdict(float)
+        for d in self.disks:
+            out[d["ts"]] += d["read_mb"] + d["write_mb"]
+        return out
+
+    def disk_seen(self):
+        """The share of the disks' traffic that the meter can put a name to. Far below 1, it is blind (a sandboxed unit)."""
+        total = sum(self.moved().values())
+        return round(sum(u["read_mb"] + u["write_mb"] for u in self.use) / total, 2) if total else None
 
     def disk_state(self):
         """Each disk of the window: how much it moved, how long a write took, how full it is."""
