@@ -142,6 +142,26 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(rep["survivors"], ["f:2 q"])
 
 
+    def test_a_mutant_whose_run_is_cut_off_is_reported_and_its_tests_stay(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, copy = Path(d) / "root", Path(d) / "copy"
+            for at, line in ((root, "a < b"), (copy, "a <= b")):
+                at.mkdir()
+                (at / "f.py").write_text(line + "\n")
+            cov = cov_of({"t1": (1.0, ["f.py:1"]), "t2": (2.0, ["f.py:1"])})
+            (root / "cov.json").write_text(json.dumps(cov))
+            state = {"root": str(root), "cov": str(root / "cov.json"), "files": ["f.py"], "lang": "python", "matrix": str(root / "m.jsonl")}
+            (root / "state.json").write_text(json.dumps(state))
+            cut_off = subprocess.TimeoutExpired("cargo test", 600)
+            with unittest.mock.patch.object(to.Path, "cwd", return_value=copy), unittest.mock.patch.object(to, "run_selected", side_effect=[({"t1"}, "ok"), cut_off]):
+                self.assertEqual(to.killrun(root / "state.json"), 1)
+                self.assertRaises(subprocess.TimeoutExpired, to.killrun, root / "state.json")
+            rep = to.matrix_report(cov, to.read_matrix(root / "m.jsonl"))
+        self.assertEqual((rep["mutants"], rep["status"]["killed"], rep["status"]["unfinished"]), (2, 1, 1))
+        self.assertEqual(rep["unfinished"], ["f.py:1 a <= b"])
+        self.assertEqual(rep["removable_set"]["ids"], [])
+
+
 class RustTargetsTest(unittest.TestCase):
     def test_a_mutant_builds_only_the_targets_that_hold_its_tests(self):
         self.assertEqual(to.rust_targets(["p/test:it::a::b", "p/lib:p::c"]), ["--lib", "--test", "it"])
@@ -297,6 +317,7 @@ class RustEndToEndTest(unittest.TestCase):
                                     "--lines", "2,3", "src/lib.rs"], cwd=d, capture_output=True, text=True, timeout=900)
                 mut = json.loads(p.stdout)
                 self.assertEqual(mut["status"]["killed"], 1, mut)
+                self.assertEqual(mut["unfinished"], [], mut)
                 self.assertEqual(mut["single_killer_mutants"], 0)
                 recs = [json.loads(line) for line in Path(mut["matrix"]).read_text().splitlines()]
                 killers = [r["killers"] for r in recs if r["status"] == "killed"][0]

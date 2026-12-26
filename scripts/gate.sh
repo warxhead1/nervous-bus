@@ -13,9 +13,11 @@ cd "$(dirname "$0")/.."
 tree="$(git rev-parse 'HEAD^{tree}')"
 
 # Every stage owns its temp dirs, so they run side by side; each log prints in stage order and
-# any red stage turns the gate red.
-logs="$(mktemp -d "${TMPDIR:-/tmp}/gate.XXXXXX")"
+# any red stage turns the gate red. The suites write 64 MB at most, but in thousands of small databases
+# and repositories that each wait for the disk, so they get a folder in RAM.
+logs="$(mktemp -d /dev/shm/gate.XXXXXX)"
 trap 'rm -rf "$logs"' EXIT
+export TMPDIR="$logs"
 stages=(
   "python3 tools/check_self_hosted_guard.py"
   "python3 -m unittest tools/test_check_self_hosted_guard.py"

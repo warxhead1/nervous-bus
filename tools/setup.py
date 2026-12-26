@@ -523,13 +523,14 @@ def cmd_test(args) -> int:
     workers = _xdist_workers()
     base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"] + (["-n", str(workers)] if workers else [])
     jobs = {}
-    with tempfile.TemporaryDirectory(prefix="nb-test-") as td:
+    # In RAM where there is one: the suites write little, but each small database waits for the disk.
+    with tempfile.TemporaryDirectory(prefix="nb-test-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as td:
         for n, paths in targets.items():
             log = open(Path(td) / f"{n}.log", "w+")
             junit = [f"--junitxml={os.environ['SETUP_TEST_JUNIT_DIR']}/{n}.xml"] if os.environ.get("SETUP_TEST_JUNIT_DIR") else []
             # A private basetemp: pytest prunes the shared pytest-of-<user> dir down to its newest
             # runs, so concurrent pytest runs on the host deleted each other's live tmp_paths.
-            jobs[n] = (subprocess.Popen(base + junit + [f"--basetemp={td}/{n}"] + paths, cwd=REPO, stdout=log, stderr=subprocess.STDOUT), log)
+            jobs[n] = (subprocess.Popen(base + junit + [f"--basetemp={td}/{n}"] + paths, cwd=REPO, env={**os.environ, "TMPDIR": td}, stdout=log, stderr=subprocess.STDOUT), log)
         results = {}
         for n, (proc, log) in jobs.items():
             results[n] = proc.wait()

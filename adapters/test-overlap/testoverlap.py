@@ -875,9 +875,13 @@ def killrun(state_path: Path) -> int:
         cands = tests_covering(cov, rel, changed)
         rec = {"file": rel, "lines": sorted(changed), "mutant": [b[i - 1].strip() for i in sorted(changed) if i <= len(b)],
                "original": [a[i - 1].strip() for i in sorted(changed) if i <= len(a)], "covering": cands}
+        rec["run"] = f"{os.getpid()}-{time.monotonic_ns()}"
         if not cands:
             rec.update(status="uncovered", killers=[])
         else:
+            # The row is there before the run, because a run that is killed at a time limit writes nothing.
+            with open(state["matrix"], "a") as fh:
+                fh.write(json.dumps({**rec, "status": "unfinished", "killers": []}) + "\n")
             failed, how = run_selected(state["lang"], cwd, cands, state)
             rec.update(status="build_error" if how == "build_error" else ("killed" if failed else "survived"),
                        killers=sorted(failed) if how == "ok" else [])
@@ -890,9 +894,20 @@ def killrun(state_path: Path) -> int:
     return 1 if failed or how != "ok" else 0
 
 
+def read_matrix(path: Path) -> list[dict]:
+    """One row for each mutant, the last one written. The file is left with just those."""
+    if not path.exists():
+        return []
+    recs = list({r["run"]: r for r in map(json.loads, path.read_text().splitlines())}.values())
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    return recs
+
+
 def matrix_report(cov: dict, recs: list[dict]) -> dict:
     secs = {t: float(v.get("seconds") or 0) for t, v in cov["tests"].items()}
     killed = [r for r in recs if r["status"] == "killed"]
+    unfinished = [r for r in recs if r["status"] == "unfinished"]
+    unjudged = {t for r in unfinished for t in r["covering"]}      # one of these may be what stops that mutant
     by_test = defaultdict(set)
     for i, r in enumerate(killed):
         for t in r["killers"]:
@@ -910,13 +925,13 @@ def matrix_report(cov: dict, recs: list[dict]) -> dict:
     removable = []
     covering = sorted(covering_all, key=lambda t: (-secs.get(t, 0), t))
     for t in covering:
-        if all(cnt[i] >= 2 for i in by_test[t]):
+        if t not in unjudged and all(cnt[i] >= 2 for i in by_test[t]):
             removable.append(t)
             for i in by_test[t]:
                 cnt[i] -= 1
     return {
         "mutants": len(recs),
-        "status": {s: sum(1 for r in recs if r["status"] == s) for s in ("killed", "survived", "uncovered", "build_error")},
+        "status": {s: sum(1 for r in recs if r["status"] == s) for s in ("killed", "survived", "uncovered", "build_error", "unfinished")},
         "single_killer_mutants": sum(1 for r in killed if len(r["killers"]) == 1),
         "tests_covering": len(covering_all),
         "tests_covering_no_kill": len(no_kill),
@@ -930,6 +945,7 @@ def matrix_report(cov: dict, recs: list[dict]) -> dict:
                                      "def": cov["tests"].get(t, {}).get("def")} for t in removable[:40]]},
         "unique_killers": {t: {"unique": len(v), "examples": v[:3]} for t, v in sorted(unique.items(), key=lambda x: -len(x[1]))[:25]},
         "survivors": [f"{r['file']}:{r['lines'][0]} {r['mutant'][0][:70]}" for r in recs if r["status"] == "survived"][:25],
+        "unfinished": [f"{r['file']}:{r['lines'][0]} {r['mutant'][0][:70]}" for r in unfinished][:25],
     }
 
 
@@ -959,14 +975,14 @@ def mutate(root: Path, cov_path: Path, files: list[str], workers: int, timeout: 
     cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} _killrun {shlex.quote(str(sp))}"
     args = ["ub-gate", "mutate", "--root", str(root), "--mutate-all", "--no-coverage", "--test-command", cmd,
             # A Rust worker's first mutant rebuilds the workspace crates under the worker's own path,
-            # which takes minutes against a baseline of seconds. A mutant ub-gate times out leaves
-            # no row in the matrix, so the factor stays high.
-            "--timeout-factor", "200" if lang == "rust" else "30", "--max-workers", str(workers), "--mutation-warning", "100000",
+            # which takes minutes against a baseline of a tenth of a second. The run's own --timeout
+            # ends a mutant that hangs, so this one stays out of its way.
+            "--timeout-factor", "5000" if lang == "rust" else "30", "--max-workers", str(workers), "--mutation-warning", "100000",
             *(["--lines", lines] if lines else []), *files]
     log(" ".join(args))
     t0 = time.monotonic()
     r = run(args, cwd=root)
-    recs = [json.loads(l) for l in Path(state["matrix"]).read_text().splitlines()] if Path(state["matrix"]).exists() else []
+    recs = read_matrix(Path(state["matrix"]))
     rep = matrix_report(cov, recs)
     rep.update(files=files, seconds=round(time.monotonic() - t0, 1), mutator_exit=r.returncode, matrix=state["matrix"])
     if r.returncode in (1, 2):
