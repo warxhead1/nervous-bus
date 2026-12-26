@@ -13,6 +13,9 @@ import hl_procs
 import hl_render
 import hl_store
 
+# A test database waits for the disk at every commit, and on a busy disk that made 6 s of tests take 4 minutes.
+tempfile.tempdir = "/dev/shm"
+
 TICK = hl_procs.CLK_TCK
 WT = "/home/eric/data2/worktrees/p1-epic-research-to-capital-readiness-reconcile/agent-aa9933e9"
 DOCKER_CG = "0::/system.slice/docker-" + "a" * 64 + ".scope\n"

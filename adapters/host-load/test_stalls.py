@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -19,6 +20,9 @@ import hl_playbook  # noqa: E402
 import hl_space  # noqa: E402
 import hl_stalls  # noqa: E402
 import hl_work  # noqa: E402
+
+# A test database waits for the disk at every commit, and on a busy disk that made 6 s of tests take 4 minutes.
+tempfile.tempdir = "/dev/shm"
 
 H = hl_work.HOME
 NOW = 1_800_000_000.0
@@ -38,6 +42,7 @@ def job(ts, lane, seconds, suite="cargo test -p core", who="claude#1", kind="tes
 class Recorded(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
         self.work, self.space, self.state = self.tmp / "work.db", self.tmp / "space.db", hl_stalls.state_db(self.tmp / "stalls.db")
 
     def save(self, *minutes):
@@ -167,6 +172,7 @@ class Recorded(unittest.TestCase):
 class Space(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
         self.db = hl_space.connect(self.home / "space.db")
 
     def put(self, rel, size=0, data=b"x"):
@@ -268,6 +274,7 @@ class Unit(unittest.TestCase):
 class FakeProc(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
         for k in ("cpu", "memory", "io"):
             self.write(f"pressure/{k}", "some avg10=0 avg60=0 avg300=0 total=0\nfull avg10=0 avg60=0 avg300=0 total=0\n")
         self.write("stat", "cpu 0 0 0 0 0 0 0 0 0 0\n")

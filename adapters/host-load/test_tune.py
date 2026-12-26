@@ -12,6 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hl_store  # noqa: E402
 import hl_tune  # noqa: E402
 
+# A test database waits for the disk at every commit, and on a busy disk that made 6 s of tests take 4 minutes.
+tempfile.tempdir = "/dev/shm"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
