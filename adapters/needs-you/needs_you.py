@@ -578,15 +578,35 @@ def cache_from_transcript(path: str) -> dict | None:
     }
 
 
+def lines_from_end(path: str, block: int = 1 << 20):
+    """The lines of a file, the last one first. A transcript can hold gigabytes, and the
+    last turn stands in its end, so only as much is read as the caller takes."""
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return
+    with f:
+        left = f.seek(0, os.SEEK_END)
+        pieces: list[bytes] = []  # of the line whose start is not read yet, the last piece first
+        while left:
+            step = min(block, left)
+            left -= step
+            f.seek(left)
+            first, *rest = f.read(step).split(b"\n")
+            if rest:
+                yield b"".join([rest.pop(), *reversed(pieces)]).decode(errors="replace")
+                pieces = []
+                while rest:
+                    yield rest.pop().decode(errors="replace")
+            pieces.append(first)
+        yield b"".join(reversed(pieces)).decode(errors="replace")
+
+
 def turn_from_transcript(path: str) -> tuple[str, bool, str]:
     """(final reply, whether this turn used tools, id of the prompt that opened it)."""
-    try:
-        raw = Path(path).read_text(errors="replace").splitlines()
-    except OSError:
-        return "", False, ""
     entries = []
     turn_id = ""
-    for line in reversed(raw):
+    for line in lines_from_end(path):
         try:
             e = json.loads(line)
         except ValueError:
@@ -634,45 +654,36 @@ def _prompt_text(content) -> str | None:
     return None
 
 
-def goal_noop_streak(lines: list[str]) -> int:
+def goal_loop_streak(path: str) -> int:
     """How many turns at the end of the transcript were opened by the /goal checker
     ("Stop hook feedback: [<condition>]: Not satisfied", with a goal_status attachment
     that is not met) and made no tool call. A turn opened by anything else, or one
     that used a tool, ends the streak."""
-    turns: list[dict] = []
-    for line in lines:
+    streak = 0
+    goal = False
+    for line in lines_from_end(path):
         try:
             e = json.loads(line)
         except ValueError:
             continue
         kind = e.get("type")
+        content = (e.get("message") or {}).get("content")
         if kind == "user":
-            txt = _prompt_text((e.get("message") or {}).get("content"))
-            if txt is not None:
-                turns.append({"feedback": bool(GOAL_FEEDBACK_RE.match(txt)), "goal": False, "tools": False})
-        elif kind == "attachment" and turns:
+            txt = _prompt_text(content)
+            if txt is None:
+                continue
+            if not (goal and GOAL_FEEDBACK_RE.match(txt)):
+                break
+            streak += 1
+            goal = False
+        elif kind == "attachment":
             att = e.get("attachment") or {}
-            if att.get("type") == "goal_status" and att.get("met") is False:
-                turns[-1]["goal"] = True
-        elif kind == "assistant" and turns:
-            content = (e.get("message") or {}).get("content")
-            if isinstance(content, list) and any(
-                isinstance(c, dict) and c.get("type") == "tool_use" for c in content
-            ):
-                turns[-1]["tools"] = True
-    streak = 0
-    for t in reversed(turns):
-        if not (t["feedback"] and t["goal"]) or t["tools"]:
+            goal = goal or (att.get("type") == "goal_status" and att.get("met") is False)
+        elif kind == "assistant" and isinstance(content, list) and any(
+            isinstance(c, dict) and c.get("type") == "tool_use" for c in content
+        ):
             break
-        streak += 1
     return streak
-
-
-def goal_loop_streak(path: str) -> int:
-    try:
-        return goal_noop_streak(Path(path).read_text(errors="replace").splitlines())
-    except OSError:
-        return 0
 
 
 GOAL_LOOP_ITEM = ("Goal checker is looping: {n} re-opens in a row with no tool call. "

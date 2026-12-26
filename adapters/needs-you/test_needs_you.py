@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 import urllib.parse
 import urllib.request
@@ -363,6 +364,32 @@ class Hook(unittest.TestCase):
         with mock.patch.dict(os.environ, {"NEEDS_YOU_DISABLE": "1"}), \
                 mock.patch.object(sys, "stdin", io.StringIO("{bad json")):
             self.assertEqual(ny.main(["hook"]), 0)
+
+
+class LinesFromEnd(unittest.TestCase):
+    def test_every_line_whole_whatever_the_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "t.jsonl"
+            for body in ("", "one", "one\n", "a\n\nb\u2028c\n" + "x" * 50 + "\nlast é", "\n" * 5):
+                f.write_text(body)
+                for block in (1, 2, 7, 1000):
+                    self.assertEqual(list(ny.lines_from_end(str(f), block))[::-1] or [""], body.split("\n"), (body, block))
+        self.assertEqual(list(ny.lines_from_end("/no/such/file")), [])
+
+    def test_a_long_history_is_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = transcript(Path(tmp), user("go", "u9"), tool_use(), tool_result(), text("Done."))
+            turn = Path(path).read_bytes()
+            with open(path, "wb") as f:  # a hole of 4 GB stands before the last turn
+                f.seek(4 << 30)
+                f.write(b"\n" + turn)
+            tracemalloc.start()
+            try:
+                self.assertEqual(ny.turn_from_transcript(path), ("Done.", True, "u9"))
+                self.assertEqual(ny.goal_loop_streak(path), 0)
+                self.assertLess(tracemalloc.get_traced_memory()[1], 20 << 20)
+            finally:
+                tracemalloc.stop()
 
 
 class LinkItem(unittest.TestCase):
