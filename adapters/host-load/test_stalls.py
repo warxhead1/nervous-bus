@@ -28,9 +28,9 @@ H = hl_work.HOME
 NOW = 1_800_000_000.0
 
 
-def minute(ts, use, mem_full=0.0, io_full=0.0, cpu=0.0, agents=4, jobs=(), disks=(), wrote=(), gpu_busy=0.0):
+def minute(ts, use, mem_full=0.0, io_full=0.0, cpu=0.0, agents=4, jobs=(), disks=(), wrote=(), gpu_busy=0.0, spill=0.0):
     return {"ts": ts, "busy_s": 60, "seen_s": 60, "cpu_some": cpu, "memory_some": mem_full, "memory_full": mem_full, "io_some": io_full,
-            "io_full": io_full, "swapin_mb": 0, "avail_mb": 1, "gpu_mb": 0, "agents": agents, "gpu_busy_s": gpu_busy, "use": [(*u, 0.0)[:10] for u in use], "jobs": list(jobs),
+            "io_full": io_full, "swapin_mb": 0, "spill_mb": spill, "avail_mb": 1, "gpu_mb": 0, "agents": agents, "gpu_busy_s": gpu_busy, "use": [(*u, 0.0)[:10] for u in use], "jobs": list(jobs),
             "disks": list(disks), "wrote": list(wrote), "cmds": [("game", "node shot.mjs", "node /x/shot.mjs --all", "/x")]}
 
 
@@ -70,6 +70,13 @@ class Recorded(unittest.TestCase):
         self.assertEqual((f["cost"], f["share"], f["state"], f["largest"]), (30.0 * 4 * 6, 1.0, "open", 9500.0))
         self.assertEqual(self.found().get("memory/svc/service", {}).get("cost", 0), 0)
 
+    def test_the_memory_brief_tells_what_spilled_to_a_disk_when_it_stalled(self):
+        use = [("game", "a", "browser", "node shot.mjs", 1, 900.0, 0, 0, 0)]
+        self.save(*(minute(NOW + i, use, mem_full=40 if i == 7 else 1, spill=800 if i == 7 else 2) for i in range(10)))
+        self.assertEqual(self.meter().spill(), (800, 2))
+        f = self.found()["memory/game/browser"]
+        self.assertIn("800 MB a minute in the tenth", hl_brief.brief(f, self.meter(), []))
+
     def test_a_disk_stall_that_memory_explains_is_no_disk_finding(self):
         use = [("game", "a", "build", "cargo build", 1, 0, 0, 300.0, 100.0), ("game", "b", "git", "git status", 1, 0, 0, 100.0, 0)]
         self.save(minute(NOW, use, mem_full=10, io_full=10), minute(NOW + 60, use, io_full=8, agents=2))
@@ -97,7 +104,7 @@ class Recorded(unittest.TestCase):
 
     def test_a_recording_from_before_the_chip_was_measured_still_reads(self):
         db = sqlite3.connect(self.work)
-        db.executescript(hl_work.SCHEMA.replace(", gpu_busy_s REAL", "").replace("gpu_s REAL, ", ""))
+        db.executescript(hl_work.SCHEMA.replace(", gpu_busy_s REAL,\n  spill_mb REAL", "").replace("gpu_s REAL, ", ""))
         db.execute("INSERT INTO host VALUES(?,60,60,9,0,0,0,0,0,1,0,2)", (NOW,))
         db.execute("INSERT INTO use VALUES(?,'game','a','browser','node a.mjs',1,900,0,0,0)", (NOW,))
         db.commit()
@@ -317,6 +324,15 @@ class FakeProc(unittest.TestCase):
         self.assertEqual((u[2], u[4], u[7], u[8]), ("node", 5.0, 60.0, 7.0))
         self.assertAlmostEqual(u[5], 1126.4, delta=1)                    # own memory and swap, not the shared file pages
         self.assertEqual((m["gpu_mb"], m["agents"]), (200, 1))
+
+    def test_a_spill_is_what_left_memory_and_did_not_go_to_compressed_ram(self):
+        zram = "253 0 zram0 0 0 0 0 {0} 0 {1} 0 0 0 0\n259 0 nvme0n1 0 0 0 0 9 0 999999 0 0 0 0\n"
+        self.write("diskstats", zram.format(0, 0))
+        w = hl_work.Watch(str(self.root), now=lambda: NOW)
+        self.write("vmstat", "pswpin 0\npswpout 5000\n")
+        self.write("diskstats", zram.format(3000, 3000 * hl_work.hl_procs.PAGE // 512))
+        self.assertEqual(w.flush()["spill_mb"], round(2000 * hl_work.hl_procs.PAGE / 1e6, 1))
+        self.assertEqual(w.flush()["spill_mb"], 0)
 
     def test_a_pool_of_forked_workers_shares_one_bill(self):
         """Four workers with 3 GB each, of which 2.8 GB are their parent's: 3.8 GB in all and not 15 GB."""

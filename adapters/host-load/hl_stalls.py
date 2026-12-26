@@ -150,6 +150,12 @@ class Meter:
                          "write_ms_p90": pct([x["write_ms"] for x in r], 0.9), "read_ms": pct([x["read_ms"] for x in r], 0.5), **mounted(name)}
         return out
 
+    def spill(self):
+        """MB a minute that no longer fitted in compressed RAM: (in the tenth of the minutes that stalled most, in the others)."""
+        rows = sorted((h["mem_full"], h["spill_mb"]) for h in self.host.values() if h.get("spill_mb") is not None)
+        cut = len(rows) - max(1, len(rows) // 10)
+        return tuple(round(sum(mb for _, mb in part) / max(1, len(part))) for part in (rows[cut:], rows[:cut])) if rows else None
+
 
 def mounted(disk):
     for line in Path("/proc/mounts").read_text().splitlines():

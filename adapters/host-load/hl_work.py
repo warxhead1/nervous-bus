@@ -330,6 +330,13 @@ def read_disks(root="/proc", block="/sys/block"):
     return out
 
 
+def spilled(root="/proc"):
+    """Bytes of memory that no longer fitted in compressed RAM and went to a swap file on a disk, since boot."""
+    rows = [line.split() for line in (hl_procs._read(Path(root) / "diskstats") or "").splitlines()]
+    in_ram = sum(int(f[9]) * 512 for f in rows if len(f) > 13 and f[2].startswith("zram"))
+    return hl_procs.read_mem(root).get("pswpout", 0) * hl_procs.PAGE - in_ram
+
+
 def gpu_shared_mb(root="/proc"):
     """System memory an integrated GPU holds. No process's RSS shows it."""
     m = re.search(r"^GPUActive:\s+(\d+)", hl_procs._read(Path(root) / "meminfo") or "", re.M)
@@ -410,6 +417,7 @@ class Watch:
         self.busy0 = hl_interval.busy_ticks(root)
         self.psi0 = hl_procs.read_psi(f"{root}/pressure")
         self.mem0 = hl_procs.read_mem(root)
+        self.spilled0 = spilled(root)
         self.seen, self.n = 0, 0
 
     def reset(self):
@@ -586,7 +594,7 @@ class Watch:
         busy, mem = hl_interval.busy_ticks(self.root), hl_procs.read_mem(self.root)
         stall = {k: (psi.get(f"{k}_total", 0) - self.psi0.get(f"{k}_total", 0)) / 1e6
                  for k in ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")}
-        page, disks = hl_procs.PAGE, read_disks(self.root)
+        page, disks, spill = hl_procs.PAGE, read_disks(self.root), spilled(self.root)
         use, rest = [], defaultdict(lambda: [0.0, 0, 0, 0.0, 0.0, 0.0])
         for k in set(self.cells) | set(self.peak) | set(self.moved) | set(self.drew):
             (mem_b, swap_b), (rd, wr) = self.peak.get(k, (0, 0)), self.moved.get(k, (0, 0))
@@ -599,7 +607,7 @@ class Watch:
         use += [(*k, "", *(round(v, 2) for v in row)) for k, row in rest.items() if row[0] >= 0.05 or row[1] >= 50]
         out = {"ts": ts, "busy_s": ((busy or 0) - (self.busy0 or 0)) / CLK, "seen_s": self.seen / CLK, **stall,
                "swapin_mb": (mem.get("pswpin", 0) - self.mem0.get("pswpin", 0)) * page / 1e6,
-               "avail_mb": mem["mem_available"] / 1e6, "gpu_mb": gpu_shared_mb(self.root),
+               "spill_mb": round(max(0, spill - self.spilled0) / 1e6, 1), "avail_mb": mem["mem_available"] / 1e6, "gpu_mb": gpu_shared_mb(self.root),
                "gpu_busy_s": round(60 * sum(self.chip) / len(self.chip), 1) if self.chip else 0,
                "agents": sum(v / CLK >= 0.6 for v in self.agents.values()),
                "use": use, "wrote": [(p, l, w, f, round(b / 1e6, 1)) for (p, l, _, w, f), b in self.wrote.items()], "jobs": self.done, "cmds": self.commands(use), "disks": []}
@@ -607,7 +615,7 @@ class Watch:
             r, rs, rms, w, ws, wms, busy_ms = (x - y for x, y in zip(now, self.disk0.get(d, now)))
             out["disks"].append((d, round(rs * 512 / 1e6, 1), round(ws * 512 / 1e6, 1), round(busy_ms / 1000, 2),
                                  round(rms / r, 2) if r else 0, round(wms / w, 2) if w else 0))
-        self.busy0, self.psi0, self.mem0, self.disk0, self.seen = busy, psi, mem, disks, 0
+        self.busy0, self.psi0, self.mem0, self.disk0, self.spilled0, self.seen = busy, psi, mem, disks, spill, 0
         self.reset()
         return out
 
@@ -623,7 +631,8 @@ class Watch:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS host(ts REAL PRIMARY KEY, busy_s REAL, seen_s REAL, cpu_some REAL, mem_some REAL,
-  mem_full REAL, io_some REAL, io_full REAL, swapin_mb REAL, avail_mb REAL, gpu_mb REAL, agents INTEGER, gpu_busy_s REAL);
+  mem_full REAL, io_some REAL, io_full REAL, swapin_mb REAL, avail_mb REAL, gpu_mb REAL, agents INTEGER, gpu_busy_s REAL,
+  spill_mb REAL);
 CREATE TABLE IF NOT EXISTS use(ts REAL, project TEXT, lane TEXT, op TEXT, what TEXT, core_s REAL, mem_mb REAL,
   swap_mb REAL, read_mb REAL, write_mb REAL, gpu_s REAL, PRIMARY KEY(ts, project, lane, op, what)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS wrote(ts REAL, project TEXT, lane TEXT, what TEXT, folder TEXT, mb REAL);
@@ -643,7 +652,7 @@ def connect(path=DEFAULT_DB, readonly=False):
     db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    for table, col in (("host", "gpu_busy_s"), ("use", "gpu_s")):    # a file from before these were measured
+    for table, col in (("host", "gpu_busy_s"), ("host", "spill_mb"), ("use", "gpu_s")):    # a file from before these were measured
         if col not in [r[1] for r in db.execute(f"PRAGMA table_info({table})")]:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col} REAL")
     return db
@@ -651,9 +660,9 @@ def connect(path=DEFAULT_DB, readonly=False):
 
 def save(db, m, keep_days=14):
     ts = m["ts"]
-    db.execute("INSERT OR REPLACE INTO host VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    db.execute("INSERT OR REPLACE INTO host VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (ts, m["busy_s"], m["seen_s"], m["cpu_some"], m["memory_some"], m["memory_full"], m["io_some"],
-                m["io_full"], m["swapin_mb"], m["avail_mb"], m["gpu_mb"], m["agents"], m["gpu_busy_s"]))
+                m["io_full"], m["swapin_mb"], m["avail_mb"], m["gpu_mb"], m["agents"], m["gpu_busy_s"], m["spill_mb"]))
     db.executemany("INSERT OR REPLACE INTO use VALUES(?,?,?,?,?,?,?,?,?,?,?)", [(ts, *r) for r in m["use"]])
     db.executemany("INSERT INTO wrote VALUES(?,?,?,?,?,?)", [(ts, *r) for r in m["wrote"]])
     db.executemany("INSERT OR REPLACE INTO disk VALUES(?,?,?,?,?,?,?)", [(ts, *r) for r in m["disks"]])

@@ -1,5 +1,6 @@
 """A finding as a prompt: the evidence, where to look, how to measure, what worked before, and how to close it."""
 import time
+from pathlib import Path
 
 import hl_playbook
 import hl_space
@@ -55,6 +56,12 @@ def brief(finding, meter, events):
             if w["project"] == project and w["lane"] in lanes:
                 folders[w["folder"]] = folders.get(w["folder"], 0) + w["mb"]
         out += [f"- wrote about {mb:.0f} MB to `{f}`" for f, mb in sorted(folders.items(), key=lambda x: -x[1])[:6]]
+    if res == "memory" and meter.spill():
+        files = [f"`{line.split()[0]}`" for line in Path("/proc/swaps").read_text().splitlines()[1:] if line.split()[1] == "file"]
+        out.append("Memory that no longer fitted in compressed RAM went to {}: {} MB a minute in the tenth of the minutes that stalled most, {} MB in "
+                   "the others. Every program waits for those writes, so a slow or busy disk there makes the stall long.".format(
+                       " and ".join(files) or "no swap file", *meter.spill()))
+    if res in ("disk", "memory"):
         out.append("Disks: " + "; ".join(
             f"{d.get('mount', n)} {d.get('full', 0):.0%} full, busy {d['busy_share']:.0%}, {d['written_gb']} GB written, a write takes {d['write_ms']} ms"
             for n, d in meter.disk_state().items()))
