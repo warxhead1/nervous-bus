@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""The folder for a lane's throwaway files: `lane-scratch` makes it and prints it.
+
+    <root>/<project>/_evidence/<today>/<lane>/scratch
+
+The evidence timers empty every `scratch` folder once its lane is idle. What should stay goes one folder up. There is
+one folder for each day, because a folder that every session of a busy lane reused would never be idle.
+
+`lane-scratch --hook` is the SessionStart hook: from then on each Bash call of the session has it as $LANE_SCRATCH.
+Outside any project it is a folder in $TMPDIR."""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import hl_work  # noqa: E402
+
+ROOT = os.environ.get("LANE_SCRATCH_ROOT") or os.path.expanduser("~/data2/orca")
+
+
+def lane_of(cwd):
+    """(project, lane) of a folder. A repository that hl_work does not place is its own project."""
+    found = hl_work.lane_of(cwd)
+    if found and found[1] != "cache":
+        return found
+    try:
+        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (os.path.basename(top.stdout.strip()), "main") if top.returncode == 0 else None
+
+
+def scratch_of(cwd, given=None):
+    """The scratch folder for work in `cwd`. `given` is the one this session has, and it stays while the lane is the same."""
+    lane = lane_of(cwd)
+    if not lane:
+        return os.path.join(tempfile.gettempdir(), "scratch")
+    if given and hl_work.lane_of(given) == lane:
+        return given
+    return os.path.join(ROOT, lane[0], "_evidence", time.strftime("%Y-%m-%d"), lane[1], "scratch")
+
+
+def hook(event, env_file):
+    """Adds the variable to the file that is run before each Bash call. The timer may take an idle folder, so the line
+    makes it again. After a compaction the hook runs again and changes nothing."""
+    try:
+        with open(env_file, encoding="utf-8") as f:
+            if "LANE_SCRATCH=" in f.read():
+                return
+    except FileNotFoundError:
+        pass
+    at = scratch_of(event.get("cwd") or os.getcwd())
+    with open(env_file, "a", encoding="utf-8") as f:
+        f.write(f'export LANE_SCRATCH={shlex.quote(at)}\n[ -d "$LANE_SCRATCH" ] || mkdir -p "$LANE_SCRATCH"\n')
+
+
+def main():
+    if sys.argv[1:] == ["--hook"]:
+        if os.environ.get("CLAUDE_ENV_FILE"):
+            hook(json.load(sys.stdin), os.environ["CLAUDE_ENV_FILE"])
+        return
+    at = scratch_of(os.getcwd(), os.environ.get("LANE_SCRATCH"))
+    os.makedirs(at, exist_ok=True)
+    print(at)
+
+
+if __name__ == "__main__":
+    main()

@@ -16,7 +16,7 @@ BOOK = {
         "browser": {
             "look": ["The script that opens the browser: how many pages, contexts and browsers it holds at one time, and whether it closes each one.",
                      "The page itself: WASM memories (they grow and never shrink), typed arrays kept after the upload to the GPU, workers that stay after their work.",
-                     "The browser queue: a script that needs more than its forecast must say so (`BROWSER_NEED_MB`), or the queue lets too many in."],
+                     "The browser queue learns what each script needs from its last runs (`holds.jsonl`). A new script that needs more than 2.7 GB says so with `BROWSER_NEED_MB`."],
             "measure": BROWSER_MEASURE,
             "try": ["One browser and one page at a time, reused between shots. A new page per shot costs a whole renderer.",
                     "End a worker that holds a large WASM memory when it has been idle for some seconds, and start it again on demand.",

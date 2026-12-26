@@ -19,6 +19,15 @@ History comes from `systemd/host-load.timer` (copy both units to `~/.config/syst
 `systemctl --user daemon-reload`, `systemctl --user enable --now host-load.timer`). 7-day retention.
 The unit runs `--record --emit`; one run takes about 6 s wall, 1 s CPU (CPUQuota 15%).
 
+## Scratch: one folder a timer empties
+
+`lane-scratch` makes and prints the folder for a lane's throwaway files, `<root>/<project>/_evidence/<today>/<lane>/scratch`
+(root: `LANE_SCRATCH_ROOT`, default `~/data2/orca`). As a SessionStart hook it sets `$LANE_SCRATCH` for every Bash call:
+
+    {"type": "command", "command": "f=$HOME/.local/bin/lane-scratch; [ -x \"$f\" ] && exec \"$f\" --hook; cat >/dev/null", "timeout": 5}
+
+What should stay goes one folder up. The timers that empty idle `scratch` folders are in `cleaners.json`.
+
 ## Stalls: which work costs the lanes time
 
 `who-is-loading` answers who uses the machine now. `stalls` answers what made the lanes wait, and what is known about
