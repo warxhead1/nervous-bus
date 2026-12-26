@@ -305,8 +305,13 @@ def open_for_writing(pid, root="/proc"):
     return out
 
 
-def read_memory(pid, root="/proc"):
-    """(own, swapped, shared) bytes. File pages are left out: the kernel can drop them at no cost."""
+def read_memory(pid, root="/proc", forked=False):
+    """(own, swapped, shared) bytes. File pages are left out: the kernel can drop them at no cost. Workers that were
+    forked share their parent's pages, so each of the family gets its share of them. That takes the kernel longer to add up."""
+    if forked:
+        got = dict(re.findall(r"^(Pss_Anon|SwapPss|Pss_Shmem):\s+(\d+)", hl_procs._read(Path(root) / str(pid) / "smaps_rollup") or "", re.M))
+        if len(got) == 3:
+            return (int(got["Pss_Anon"]) + int(got["Pss_Shmem"])) * 1024, int(got["SwapPss"]) * 1024, 0
     got = {"RssAnon": 0, "VmSwap": 0, "RssShmem": 0}
     for line in (hl_procs._read(Path(root) / str(pid) / "status") or "").splitlines():
         k, _, v = line.partition(":")
@@ -400,6 +405,7 @@ class Watch:
         self.io, self.io_pending, self.io_ghosts = {}, defaultdict(lambda: [0, 0]), defaultdict(list)
         self.gpu = {}                              # drm client -> ns at the last look
         self.mem = {}                              # pid -> (own, swapped, shared) bytes at the last look
+        self.forks = set()                         # processes that share memory with a parent or a child of the same command
         self.disk0 = read_disks(root)
         self.busy0 = hl_interval.busy_ticks(root)
         self.psi0 = hl_procs.read_psi(f"{root}/pressure")
@@ -504,6 +510,9 @@ class Watch:
             if pid in self.jobs:
                 self.close_job(pid, ts)
         rss, jrss = defaultdict(lambda: [0, 0, 0]), defaultdict(int)
+        forks = {p for p in live if (i := self.ident[p]).argv and (up := self.ident.get(i.ppid)) and up.argv == i.argv}
+        forks |= {self.ident[p].ppid for p in forks}
+        resized, self.forks = forks != self.forks, forks         # a pool began or ended: everyone's share is another one
         for pid, st in live.items():
             i, was = self.ident[pid], self.last.get(pid)
             own = st["utime"] + st["stime"]
@@ -519,8 +528,8 @@ class Watch:
                         self.charge(kin or i, extra)
             self.last[pid] = {"own": own, "child": st["child"], "start": st["start"], "ppid": st["ppid"]}
             size = st["rss_pages"] * hl_procs.PAGE
-            if size > BIG or (self.n % 5 == 1 and size > SMALL) or (pid in self.mem and self.n % 5 == 1):
-                self.mem[pid] = read_memory(pid, self.root)
+            if (size > SMALL and pid in forks and resized) or (size > BIG and pid not in forks) or (self.n % 5 == 1 and (size > SMALL or pid in self.mem)):
+                self.mem[pid] = read_memory(pid, self.root, pid in forks)
             own_b, swapped, shared = self.mem.get(pid) or (size, 0, 0)
             r = rss[self.cell(i)]
             r[0] += own_b + swapped

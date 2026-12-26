@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """stalls: what costs the lanes the most time and disk, and what is known about each cause.
 
-  stalls list [--hours N] [--resource R] [--all]   findings, most cost first (open ones; --all adds the settled)
+  stalls list [--hours N] [--resource R] [--all]   findings, most cost first (open ones; --all adds the settled), and
+                                                   `by_command`: the commands that cost most, over all their findings
   stalls next [--resource R] [--by LANE]           the costliest open finding as a prompt; --by marks it as taken
   stalls brief KEY                                 one finding as a prompt for an agent
   stalls show KEY                                  one finding with its verdicts, as JSON
@@ -73,7 +74,8 @@ def main(argv=None):
                     count[res] = count.get(res, 0) + 1
                     rows.append({k: v for k, v in f.items() if k not in ("worst", "verdict")} if not a.all else f)
         minutes = len(meter.host)
-        print(json.dumps({"hours": round(minutes / 60, 1), "disks": meter.disk_state(), "disk_traffic_named": meter.disk_seen(), "findings": rows}, indent=1))
+        print(json.dumps({"hours": round(minutes / 60, 1), "disks": meter.disk_state(), "disk_traffic_named": meter.disk_seen(),
+                          "by_command": hl_stalls.by_command(meter), "findings": rows}, indent=1))
         return 0
     if a.do == "next":
         # Time that every lane loses comes before disk space, which has a unit of its own.

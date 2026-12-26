@@ -221,6 +221,17 @@ def judged(event, found):
     return event["verdict"], size
 
 
+def by_command(meter, n=10):
+    """The commands that cost the lanes most, memory and disk together: [[command, project, lane-s, {resource: lane-s}]].
+    A finding holds one kind of work, so a tool that builds, films and copies is spread over five of them."""
+    out = defaultdict(lambda: defaultdict(float))
+    for res, project, _, what, _, _, cost, _ in meter.charges():
+        if res in ("memory", "disk") and what:
+            out[what, project][res] += cost
+    rows = sorted(out.items(), key=lambda r: -sum(r[1].values()))[:n]
+    return [[what, project, round(sum(c.values()), 1), {k: round(v, 1) for k, v in c.items()}] for (what, project), c in rows]
+
+
 def findings(meter, db):
     """Every finding of the window with its cost and state, most cost first within each resource."""
     said = {}

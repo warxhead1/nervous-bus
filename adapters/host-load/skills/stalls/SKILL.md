@@ -17,6 +17,7 @@ stops, slows or deletes anything.
 | Question | Command |
 |---|---|
 | What costs the lanes the most right now? | `stalls list --hours 1` |
+| Which one tool costs the most, over all it does? | `by_command` in the same output |
 | What do I work on next? | `stalls next --by <lane>` prints the costliest open finding as a brief |
 | The brief of one finding | `stalls brief <key>` |
 | What do lanes do or keep twice? | `stalls shared` |

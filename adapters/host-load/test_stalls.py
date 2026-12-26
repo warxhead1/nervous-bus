@@ -1,8 +1,9 @@
 """Findings, verdicts and briefs over a small recorded history; the meter's names and disk figures over a fake /proc."""
 import json
-import re
-import sqlite3
 import os
+import re
+import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,12 @@ class Recorded(unittest.TestCase):
         self.save(minute(NOW, use, mem_full=10, io_full=10), minute(NOW + 60, use, io_full=8, agents=2))
         got = self.found()
         self.assertEqual((got["disk/game/build"]["cost"], got["disk/game/git"]["cost"]), (12.8, 3.2))
+
+    def test_a_command_that_is_spread_over_kinds_of_work_is_added_up(self):
+        use = [("game", "a", kind, "python film.py", 1, 0, 0, 100.0, 0) for kind in ("app", "git", "python")] + [("game", "b", "build", "cargo build", 1, 0, 0, 200.0, 0)]
+        self.save(minute(NOW, use, io_full=10))
+        self.assertEqual(next(iter(self.found())), "disk/game/build")
+        self.assertEqual(hl_stalls.by_command(self.meter()), [["python film.py", "game", 24.0, {"disk": 24.0}], ["cargo build", "game", 16.0, {"disk": 16.0}]])
 
     def test_disk_traffic_that_nobody_accounts_for_is_charged_to_nobody(self):
         use = [("meter", "main", "service", "who-is-loading", 1, 0, 0, 0.0, 5.0)]
@@ -303,6 +310,39 @@ class FakeProc(unittest.TestCase):
         self.assertEqual((u[2], u[4], u[7], u[8]), ("node", 5.0, 60.0, 7.0))
         self.assertAlmostEqual(u[5], 1126.4, delta=1)                    # own memory and swap, not the shared file pages
         self.assertEqual((m["gpu_mb"], m["agents"]), (200, 1))
+
+    def test_a_pool_of_forked_workers_shares_one_bill(self):
+        """Four workers with 3 GB each, of which 2.8 GB are their parent's: 3.8 GB in all and not 15 GB."""
+        def pool(pids, share_mb):
+            for pid in pids:
+                self.proc(pid, 10 if pid == 30 else 30, "python3", ["python3", "/x/cloth.py"], rss_mb=3000, anon_mb=3000)
+                self.write(f"{pid}/smaps_rollup", f"Pss: 1 kB\nPss_Anon: {share_mb * 1000} kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\n")
+        self.proc(10, 1, "claude", ["claude"])
+        pool([30], 3000)
+        w = hl_work.Watch(str(self.root), now=lambda: NOW)
+        for _ in range(2):
+            w.tick()
+        w.flush()
+        pool(range(30, 35), 760)                                         # it forks between two full looks
+        w.tick()
+        [u] = [u for u in w.flush()["use"] if u[3] == "python cloth.py"]
+        self.assertAlmostEqual(u[5], 5 * 760 * 1.024, delta=1)
+
+    def test_shares_of_real_forks_add_up_to_what_they_hold(self):
+        code = ("import os,sys,time\nb=bytearray(os.urandom(1))*120_000_000\n"
+                "for _ in range(3):\n    if not os.fork(): break\nprint(os.getpid(), flush=True)\ntime.sleep(30)")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            pids = [int(p.stdout.readline()) for _ in range(4)]
+            each = [hl_work.read_memory(i)[0] for i in pids]
+            shares = [hl_work.read_memory(i, forked=True)[0] for i in pids]
+        finally:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+        self.assertGreater(sum(each), 480e6)
+        self.assertLess(sum(shares), 160e6)
+        self.assertGreater(sum(shares), 120e6)
 
     def test_graphics_time_counts_one_client_once_and_only_what_came_since_the_last_look(self):
         self.proc(20, 1, "chrome", ["chrome", "--type=gpu-process", "--headless"])
